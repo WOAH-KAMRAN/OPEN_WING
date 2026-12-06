@@ -1,0 +1,8 @@
+{
+  "name": "mavlink",
+  "version": "2.0.0",
+  "description": "MAVLink v2 C headers (vendored subset: common, standard, minimal) from github.com/mavlink/c_library_v2",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": { "includeDir": ".", "srcFilter": ["-<*>"] }
+}
