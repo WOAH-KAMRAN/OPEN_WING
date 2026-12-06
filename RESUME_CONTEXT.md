@@ -355,8 +355,7 @@ open decisions: MAVLink GENERIC + ArduPlane mode numbers; battery = configurable
 (+ optional current on 35, `BATT_MONITOR`); end of RTL = spiral-land on critical battery or after
 `RTL_AUTOLAND` (600 s) over home.
 
-Branch `phase0/flight-safety-fixes` (local commits; **push failed: no GitHub credentials in this
-environment** - user must run `gh auth login` / set up a token or SSH, then `git push -u origin phase0/flight-safety-fixes`).
+Branch `phase0/flight-safety-fixes` pushed to GitHub over SSH (HTTPS has no credentials here; `gh` not installed). PR to open: https://github.com/WOAH-KAMRAN/OPEN_WING/pull/new/phase0/flight-safety-fixes
 
 Done: fixes 1-8, params system, CommandRouter, MAVLink link (+ SERIAL_CONTROL shell), log queue,
 board headers + envs `esp32_flight` / `esp32_bench` / `xiao_s3`, `tools/calibrate.py`, docs
