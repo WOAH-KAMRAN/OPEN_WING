@@ -1,6 +1,7 @@
 #include "aircraft.h"
 #include <algorithm>
 #include <cstdio>
+#include "fdm_jsbsim.h"
 
 namespace {
 // Contact points in body FRD (m): belly front, belly rear, nose, tail, wing tips.
@@ -35,6 +36,7 @@ void Aircraft::launch(double t, double speed, double pitch_deg, double height) {
     held = false;
     on_ground = false;
     airborne_time = t;
+    if (jsbsim) jsbsim->launch(pos, q, speed, motor, 0.001);
 }
 
 void Aircraft::updateActuators(double t, double dt, const ActuatorPulses &u) {
@@ -183,14 +185,34 @@ void Aircraft::step(double t, double dt, const ActuatorPulses &u, const Environm
         return;
     }
 
+    bool was_on_ground = on_ground;
+    Vec3 vel_before = vel;
+    if (jsbsim) {
+        // Same propulsion model as below unless the JSBSim aircraft has its own engine.
+        double vfac = bat_voltage / (4.2 * p.bat_cells);
+        double T = p.thrust_max * vfac * vfac * (motor * motor - motor * std::max(air_body.x, 0.0) / p.prop_pitch_speed);
+        T = std::max(T, -0.1 * p.thrust_max * motor);
+        FdmInputs in;
+        in.ail = d_ail; in.ele = d_ele; in.rud = d_rud;
+        in.ail_max = p.ail_max; in.ele_max = p.ele_max; in.rud_max = p.rud_max;
+        in.throttle = motor;
+        in.thrust_n = T;
+        in.roll_torque_nm = -p.prop_torque_per_N * T;
+        in.wind_ned = wind;
+        FdmState st;
+        jsbsim->step(in, st);
+        pos = st.pos; vel = st.vel; q = st.q; omega = st.omega;
+        specific_force = st.specific_force;
+        airspeed = st.airspeed; alpha = st.alpha; beta = st.beta; qbar = st.qbar; thrust = st.thrust_n;
+        air_body = q.toMat().transpose() * (vel - wind);
+        on_ground = st.on_ground;
+    } else {
     State s0{pos, vel, q, omega};
     auto add = [](const State &s, const Deriv &d, double h) {
         State r{s.pos + d.dpos * h, s.vel + d.dvel * h, s.q + d.dq * h, s.omega + d.domega * h};
         r.q.normalize();
         return r;
     };
-    bool was_on_ground = on_ground;
-    Vec3 vel_before = vel;
     Deriv k1 = derivative(s0, t, env, &specific_force, true);
     Deriv k2 = derivative(add(s0, k1, dt / 2), t, env, nullptr, false);
     Deriv k3 = derivative(add(s0, k2, dt / 2), t, env, nullptr, false);
@@ -200,6 +222,7 @@ void Aircraft::step(double t, double dt, const ActuatorPulses &u, const Environm
     omega = s0.omega + (k1.domega + k2.domega * 2 + k3.domega * 2 + k4.domega) * (dt / 6);
     q = s0.q + (k1.dq + k2.dq * 2 + k3.dq * 2 + k4.dq) * (dt / 6);
     q.normalize();
+    }
 
     // Touchdown / crash classification on first contact
     if (on_ground && !was_on_ground && !crashed && airborne_time >= 0 && t - airborne_time > 1.0) {

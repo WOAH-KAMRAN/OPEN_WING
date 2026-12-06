@@ -1,4 +1,5 @@
 #pragma once
+#include "fdm_jsbsim.h"
 #include <functional>
 #include <map>
 #include <string>
@@ -40,6 +41,9 @@ public:
     double launch_heading_deg = 0;
     double baro_qbar_coef = -0.03;   // static-port error: Pa per Pa of dynamic pressure
     bool stop_on_crash = true;
+    std::string fdm = "inhouse";             // set fdm inhouse|jsbsim
+    std::string jsbsim_aircraft = "openwing_trainer";  // set aircraft <JSBSim model>
+    JsbsimFdm jsb;
     bool stop_requested = false;
     bool echo_console = false;
     int exit_code = 0;

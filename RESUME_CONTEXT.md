@@ -364,3 +364,21 @@ board headers + envs `esp32_flight` / `esp32_bench` / `xiao_s3`, `tools/calibrat
 
 Next: bench checklist in `docs/phase0-safety-fixes.md` on the real ESP32; then Phase 1 (topics bus,
 HAL, onboard log), GPS UBX 5 Hz (finding 10), RTL on a TX switch (finding 9), GCS plan.
+
+---
+
+## 13. Progress: Phase 2 JSBSim backend (2026-12-06, uncommitted on phase0/flight-safety-fixes)
+
+Built: `sim/tools/get_jsbsim.sh` (JSBSim v1.3.3 static lib + root in sim/third_party, not committed; now builds all
+targets because `cmake --install` needs them), `make JSBSIM=1` -> `build-jsbsim/openwing_sim`, `--set "fdm jsbsim"`,
+`--set "aircraft rascal110"`, `FDM=jsbsim [AIRCRAFT=..] ./run_all.sh` (outputs to out-jsbsim[-aircraft]/).
+Fixed in backend: (1) lat/lon reference read back after RunIC (geodetic vs geocentric = 21 km home error);
+(2) JSBSim FGPropeller one-step torque impulse (EnginePower / max(0.01, omega) with prop omega=0 after set-running)
+-> engine pre-run 1 s at launch throttle, then FGPropagate::SetInitialState; (3) stub build (complete FGFDMExec type).
+Results: in-house 11 PASS + 2 XFAIL; JSBSim openwing_trainer twin 11 PASS + 2 XFAIL (tracks in-house within ~0.2 m);
+Rascal110 7 FAIL.
+Finding from Rascal110: AHRS has no linear/centripetal acceleration compensation (only |a|~1 g gating). Launch
+acceleration ~3 m/s^2 -> est pitch +13 deg while true pitch falls -> FBWA pushes into the ground. Other Rascal
+fails: scenario assumptions tuned to the trainer (MANUAL neutral-stick trim in 08/11, landing in 13, climb windows).
+Open decision: add acceleration compensation to the AHRS (GPS-velocity-derivative like ArduPilot DCM, or
+groundspeed x body rates centripetal + dV/dt), then re-run Rascal; per-aircraft scenario trims.

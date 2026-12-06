@@ -1,5 +1,6 @@
 #include "simulation.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
@@ -85,6 +86,12 @@ bool Simulation::applySetting(const std::string &s, std::string &err) {
     else if (k == "baro_qbar_coef") baro_qbar_coef = num(1);
     else if (k == "stop_on_crash") stop_on_crash = num(1) != 0;
     else if (k == "log_rate") log_rate_hz = std::max(1.0, num(1));
+    else if (k == "fdm") {
+        if (!need(1)) return false;
+        if (w[1] != "inhouse" && w[1] != "jsbsim") { err = "fdm inhouse|jsbsim"; return false; }
+        fdm = w[1];
+    }
+    else if (k == "aircraft") { if (!need(1)) return false; jsbsim_aircraft = w[1]; }
     else { err = "unknown setting '" + k + "'"; return false; }
     return true;
 }
@@ -100,6 +107,15 @@ bool Simulation::configure(std::string &err) {
     baro.reset(rng);
     mag.reset(rng);
     gps.reset(rng);
+    if (fdm == "jsbsim") {
+        const char *root = getenv("OW_JSBSIM_ROOT");
+#ifdef OW_JSBSIM_ROOT_DEFAULT
+        if (!root) root = OW_JSBSIM_ROOT_DEFAULT;
+#endif
+        if (!root) { err = "set OW_JSBSIM_ROOT to the JSBSim root directory"; return false; }
+        if (!jsb.load(root, jsbsim_aircraft, env.field_elevation_m, err)) return false;
+        ac.jsbsim = &jsb;
+    }
     ac.placeOnGround(launch_heading_deg);
     std::stable_sort(scn.events.begin(), scn.events.end(), [](const ScenarioEvent &a, const ScenarioEvent &b) { return a.t < b.t; });
 

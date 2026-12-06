@@ -1,3 +1,4 @@
+#include <vector>
 // OpenWing software-in-the-loop simulator.
 //
 // The unmodified flight-controller firmware (firmware/src, including main.cpp with its
@@ -34,6 +35,7 @@ static void usage() {
         "      --ws PORT        serve telemetry to the GCS on ws://localhost:PORT\n"
         "      --nvs FILE       persist the simulated flash (NVS) in FILE\n"
         "      --no-report      skip report.html\n"
+        "      --set \"K V\"      extra scenario setting, e.g. --set \"fdm jsbsim\" --set \"aircraft rascal110\"\n"
         "      --template FILE  report template (default: next to the binary)\n");
 }
 
@@ -56,6 +58,7 @@ int main(int argc, char **argv) {
     double duration = -1, rt_factor = 0;
     bool verbose = false, quiet = false, interactive = false, report = true;
     int ws_port = 0;
+    std::vector<std::string> extra_settings;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&](const char *what) -> std::string {
@@ -75,6 +78,7 @@ int main(int argc, char **argv) {
         else if (a == "--ws") ws_port = atoi(next("--ws").c_str());
         else if (a == "--nvs") nvs = next("--nvs");
         else if (a == "--no-report") report = false;
+        else if (a == "--set") extra_settings.push_back(next("--set"));
         else if (a == "--template") tmpl = next("--template");
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 2; }
@@ -91,6 +95,9 @@ int main(int argc, char **argv) {
         sim.scn.name = "interactive";
         sim.scn.duration = 3600;
         sim.scn.parseLine("set gps_rate 5", 0, err);
+    }
+    for (auto &x : extra_settings) {
+        if (!sim.scn.parseLine("set " + x, 0, err)) { fprintf(stderr, "--set %s: %s\n", x.c_str(), err.c_str()); return 2; }
     }
     if (seed >= 0) sim.scn.seed = (unsigned long long)seed;
     if (duration > 0) sim.scn.duration = duration;

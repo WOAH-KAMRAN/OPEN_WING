@@ -4,6 +4,8 @@
 #include "math3d.h"
 #include "rng.h"
 
+class JsbsimFdm;
+
 // 6-DOF rigid-body model of a ~1.2 kg, 1.4 m span foam trainer (hand launched,
 // belly landed), with servo and ESC/motor/propeller/battery dynamics and ground contact.
 //
@@ -87,6 +89,9 @@ public:
     Vec3 air_body;           // airspeed vector in body axes
     Vec3 wind;               // NED wind at the aircraft
     double airspeed = 0, alpha = 0, beta = 0, qbar = 0, thrust = 0;
+
+    // Flight dynamics backend: nullptr = the in-house model below, else JSBSim (`set fdm jsbsim`).
+    JsbsimFdm *jsbsim = nullptr;
 
     void placeOnGround(double heading_deg);
     void launch(double t, double speed, double pitch_deg, double height);
