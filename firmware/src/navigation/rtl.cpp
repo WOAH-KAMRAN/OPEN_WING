@@ -6,6 +6,7 @@ RTLMode::RTLMode()
       home_lat(0.0), home_lon(0.0),
       loiter_start_time(0),
       start_lat(0.0), start_lon(0.0),
+      land_requested(false),
       desired_roll(0.0f), target_alt(RTL_ALT_DEFAULT_M) {
 }
 
@@ -14,13 +15,14 @@ void RTLMode::enter(const GPSData &current, float current_alt,
     home_lat = h_lat;
     home_lon = h_lon;
 
-    return_altitude = current_alt > RTL_ALT_DEFAULT_M ? current_alt : RTL_ALT_DEFAULT_M;
+    return_altitude = current_alt > cfg.return_alt ? current_alt : cfg.return_alt;
     target_alt = return_altitude;
 
     start_lat = current.latitude;
     start_lon = current.longitude;
     loiter_start_time = 0;
     desired_roll = 0.0f;
+    land_requested = false;
     l1.reset();
     l1.setMaxRoll(NAV_MAX_ROLL_RAD);
 
@@ -33,9 +35,20 @@ void RTLMode::enter(const GPSData &current, float current_alt,
     }
 }
 
+void RTLMode::startLanding(float current_alt) {
+    state = RTL_LAND;
+    // Start the descent from where we are (never step the target up).
+    target_alt = current_alt < target_alt ? current_alt : target_alt;
+}
+
 void RTLMode::update(const GPSData &current, float current_alt,
-                      float groundspeed, float heading, float dt) {
-    (void)current_alt;
+                     float groundspeed, float heading, float dt) {
+    bool loitering_home = state == RTL_LOITER || state == RTL_DESCEND;
+    if (loitering_home) {
+        bool timed_out = cfg.autoland_s > 0.0f &&
+                         (millis() - loiter_start_time) > (uint32_t)(cfg.autoland_s * 1000.0f);
+        if (land_requested || timed_out) startLanding(current_alt);
+    }
 
     switch (state) {
         case RTL_NAVIGATE:
@@ -44,9 +57,10 @@ void RTLMode::update(const GPSData &current, float current_alt,
                       groundspeed, heading, dt);
             desired_roll = l1.getDesiredRoll();
             if (l1.isWaypointReached()) {
-                state = RTL_LOITER;
-                loiter_start_time = millis();
                 l1.reset();
+                loiter_start_time = millis();
+                if (land_requested) startLanding(current_alt);
+                else state = RTL_LOITER;
             }
             break;
 
@@ -61,10 +75,28 @@ void RTLMode::update(const GPSData &current, float current_alt,
             break;
 
         case RTL_DESCEND:
-            target_alt = RTL_ALT_MIN_M;
+            target_alt = cfg.alt_min;
             l1.updateLoiter(current, home_lat, home_lon, RTL_LOITER_RADIUS_M,
                             LOITER_DIRECTION, groundspeed, heading);
             desired_roll = l1.getDesiredRoll();
+            break;
+
+        case RTL_LAND:
+            target_alt -= cfg.land_sink * dt;
+            if (target_alt < 0.0f) target_alt = 0.0f;
+            l1.updateLoiter(current, home_lat, home_lon, RTL_LOITER_RADIUS_M,
+                            LOITER_DIRECTION, groundspeed, heading);
+            desired_roll = l1.getDesiredRoll();
+            if (current_alt < cfg.flare_alt) {
+                state = RTL_FLARE;
+                desired_roll = 0.0f;
+                target_alt = 0.0f;
+            }
+            break;
+
+        case RTL_FLARE:
+            target_alt = 0.0f;
+            desired_roll = 0.0f;
             break;
     }
 }

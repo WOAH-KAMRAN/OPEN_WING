@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Host-side tests for navigation, GPS/IBUS parsing and altitude control.
+# Host-side tests: navigation, GPS/IBUS parsing, altitude control, battery monitor,
+# parameters, command router, RTL landing and the MAVLink link.
 # Usage: ./run_tests.sh   (needs g++)
 set -euo pipefail
 cd "$(dirname "$0")"
 SRC=../src
 mkdir -p build
-g++ -std=gnu++17 -O1 -Wall -Wextra -Wno-unused-parameter -I stubs -I "$SRC" \
-    tests.cpp \
+g++ -std=gnu++17 -O1 -Wall -Wextra -Wno-unused-parameter -Wno-address-of-packed-member \
+    -I stubs -I "$SRC" -I ../lib/mavlink \
+    tests.cpp tests_safety.cpp \
+    "$SRC"/sensors/battery.cpp "$SRC"/params/params.cpp "$SRC"/comms/command_router.cpp \
+    "$SRC"/comms/mavlink_link.cpp "$SRC"/comms/cli.cpp "$SRC"/system/log.cpp \
     "$SRC"/navigation/nav_math.cpp "$SRC"/navigation/l1_controller.cpp \
     "$SRC"/navigation/rtl.cpp "$SRC"/navigation/auto_mode.cpp \
     "$SRC"/navigation/loiter.cpp "$SRC"/navigation/navigation.cpp \

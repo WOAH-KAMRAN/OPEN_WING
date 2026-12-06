@@ -23,6 +23,7 @@ void delayMicroseconds(uint32_t us);
 void pinMode(int pin, int mode);
 void digitalWrite(int pin, int value);
 int digitalRead(int pin);
+uint32_t analogReadMilliVolts(int pin);
 
 class String : public std::string {
 public:
@@ -43,6 +44,7 @@ public:
     int available();
     int read();
     size_t write(uint8_t c);
+    size_t write(const uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) write(b[i]); return n; }
     size_t print(const char *s);
     size_t print(const String &s) { return print(s.c_str()); }
     size_t print(char c) { char b[2] = {c, 0}; return print(b); }

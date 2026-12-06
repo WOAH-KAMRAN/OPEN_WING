@@ -61,31 +61,6 @@ void FlightControl::resetGainsToDefaults() {
     pitch_angle_pid.reset();
 }
 
-void FlightControl::loadFromFlash(FlashManager &flash) {
-    PersistentConfig &cfg = flash.getConfig();
-    setRollRateGains(cfg.roll_rate_kp, cfg.roll_rate_ki, cfg.roll_rate_kd);
-    setPitchRateGains(cfg.pitch_rate_kp, cfg.pitch_rate_ki, cfg.pitch_rate_kd);
-    setRollAngleGains(cfg.roll_angle_kp, cfg.roll_angle_ki, cfg.roll_angle_kd);
-    setPitchAngleGains(cfg.pitch_angle_kp, cfg.pitch_angle_ki, cfg.pitch_angle_kd);
-}
-
-void FlightControl::saveToFlash(FlashManager &flash) {
-    PersistentConfig &cfg = flash.getConfig();
-    cfg.roll_rate_kp = roll_rate_pid.getKp();
-    cfg.roll_rate_ki = roll_rate_pid.getKi();
-    cfg.roll_rate_kd = roll_rate_pid.getKd();
-    cfg.pitch_rate_kp = pitch_rate_pid.getKp();
-    cfg.pitch_rate_ki = pitch_rate_pid.getKi();
-    cfg.pitch_rate_kd = pitch_rate_pid.getKd();
-    cfg.roll_angle_kp = roll_angle_pid.getKp();
-    cfg.roll_angle_ki = roll_angle_pid.getKi();
-    cfg.roll_angle_kd = roll_angle_pid.getKd();
-    cfg.pitch_angle_kp = pitch_angle_pid.getKp();
-    cfg.pitch_angle_ki = pitch_angle_pid.getKi();
-    cfg.pitch_angle_kd = pitch_angle_pid.getKd();
-    flash.save();
-}
-
 void FlightControl::setRollRateGains(float kp, float ki, float kd) { roll_rate_pid.setGains(kp, ki, kd); }
 void FlightControl::setPitchRateGains(float kp, float ki, float kd) { pitch_rate_pid.setGains(kp, ki, kd); }
 void FlightControl::setRollAngleGains(float kp, float ki, float kd) { roll_angle_pid.setGains(kp, ki, kd); }

@@ -1,27 +1,29 @@
 #include "webserver.h"
+#include "../system/log.h"
+
+#if OW_WIFI
 
 WebServerHandler::WebServerHandler() : server(WEBSERVER_PORT), running(false) {
 }
 
-void WebServerHandler::begin(const AttitudeData* attitude, const FlightControl* fc, const FlightMode* mode, SemaphoreHandle_t mutex) {
+void WebServerHandler::begin(const AttitudeData* attitude, const FlightControl* fc, const FlightMode* mode,
+                             SemaphoreHandle_t control_mutex, SemaphoreHandle_t att_mutex) {
     attitude_data = attitude;
     flight_control = fc;
     flight_mode = mode;
-    data_mutex = mutex;
+    data_mutex = control_mutex;
+    attitude_mutex = att_mutex;
     setupRoutes();
 }
 
 void WebServerHandler::start() {
     if (running) return;
     
-    Serial.println("Starting WiFi AP...");
     WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD, WIFI_AP_CHANNEL);
-    Serial.print("AP IP address: ");
-    Serial.println(WiFi.softAPIP());
-    
     server.begin();
     running = true;
-    Serial.println("Webserver started");
+    LOG_INFO("Wi-Fi AP %s up, http://%s (switches off when armed)", WIFI_AP_SSID,
+             WiFi.softAPIP().toString().c_str());
 }
 
 void WebServerHandler::stop() {
@@ -29,8 +31,9 @@ void WebServerHandler::stop() {
     
     server.stop();
     WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_OFF);
     running = false;
-    Serial.println("Webserver stopped");
+    LOG_INFO("Wi-Fi off");
 }
 
 void WebServerHandler::handleClient() {
@@ -57,10 +60,13 @@ void WebServerHandler::handleData() {
     int mode = 0;
     bool ok = false;
 
-    if (xSemaphoreTake(data_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+    if (xSemaphoreTake(attitude_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
         roll = attitude_data->roll;
         pitch = attitude_data->pitch;
         yaw = attitude_data->yaw;
+        xSemaphoreGive(attitude_mutex);
+    }
+    if (xSemaphoreTake(data_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
         const PID *p[4] = {&flight_control->getRollRatePID(), &flight_control->getPitchRatePID(),
                            &flight_control->getRollAnglePID(), &flight_control->getPitchAnglePID()};
         for (int i = 0; i < 4; i++) {
@@ -157,3 +163,5 @@ setInterval(u,300);u();
 </html>
     )";
 }
+
+#endif  // OW_WIFI

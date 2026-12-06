@@ -7,6 +7,8 @@ set wind 5 270
 set turbulence light
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
 at 10   wp 300 0 60 ; wp 300 300 60 ; wp 0 300 60 ; wp 0 0 60
 at 11   cli WP LIST
 at 12   arm_gesture

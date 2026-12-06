@@ -17,8 +17,9 @@
 
 uint32_t g_sim_time_ms = 0;
 
-static int g_failures = 0;
-static int g_checks = 0;
+int g_failures = 0;
+int g_checks = 0;
+void run_safety_tests();
 #define CHECK(cond, ...)                                              \
     do {                                                              \
         g_checks++;                                                   \
@@ -380,6 +381,7 @@ int main() {
     test_ibus();
     test_altitude_controller();
     test_pwm_math();
+    run_safety_tests();
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

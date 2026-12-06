@@ -1,4 +1,5 @@
 name FBWA in severe turbulence with gusts and a thermal
+known_issue Marginal: in severe turbulence the hand-launch climb-out is sometimes slower than the "alt > 25 m at t = 25 s" check (baseline firmware: 4/8 seeds pass, this firmware with accel gating: 6/8). No upset or crash. Fix: launch-phase pitch/throttle logic and gain tuning (Phase 2).
 description Pilot flies a heading/altitude in FBWA through severe Dryden turbulence, a strong 1-cosine side gust, a vertical gust and a thermal. Checks the attitude loops and AHRS stay sane (no upset) under rough air.
 duration 120
 seed 12
@@ -7,6 +8,8 @@ set wind 6 240
 set turbulence severe
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
 at 12   arm_gesture
 at 16   throttle 1750 over 1
 at 17.5 launch 12 10

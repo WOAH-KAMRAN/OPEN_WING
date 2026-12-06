@@ -3,43 +3,58 @@
 #include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/semphr.h>
 #include <Wire.h>
 
 #include "config/config.h"
 #include "config/pins.h"
 #include "sensors/mpu6050.h"
+#include "sensors/gyro_cal.h"
 #include "sensors/magnetometer.h"
 #include "sensors/gps.h"
 #include "sensors/barometer.h"
+#include "sensors/battery.h"
 #include "ahrs/madgwick.h"
 #include "ahrs/body_frame.h"
 #include "control/flight_control.h"
 #include "control/altitude_controller.h"
 #include "io/ibus.h"
 #include "io/pwm.h"
-#include "telemetry/telemetry.h"
+#include "io/i2c_bus.h"
 #include "navigation/navigation.h"
 #include "navigation/rtl.h"
 #include "navigation/auto_mode.h"
 #include "navigation/loiter.h"
-#include "storage/flash_manager.h"
+#include "params/params.h"
+#include "comms/command_router.h"
+#include "comms/mavlink_link.h"
+#include "system/log.h"
+#include "system/vehicle.h"
+#if OW_WIFI
 #include "io/webserver.h"
+#endif
 
 /*
  * Concurrency model
  * -----------------
- *  attitude_mutex : shared_data.attitude
+ *  attitude_mutex : shared_data.attitude, shared_data.rates
  *  rc_mutex       : shared_data.rc_data
  *  control_mutex  : flight_control, shared_data.control_output, shared_data.current_mode
  *  nav_mutex      : navigation (GPS, baro altitude, waypoints, home)
  *  i2c_mutex      : the Wire bus (IMU, magnetometer, barometer)
+ *  battery_mutex  : battery monitor
  *
  *  RULE: never hold more than one of these at a time (no lock ordering = no deadlock).
  *
  *  Status flags are std::atomic and need no lock.
- *  Mode changes, arming and failsafe decisions are made ONLY by the medium task.
- *  Other tasks (CLI) post requests via g_mode_request / g_arm_request.
+ *  Mode changes, arming, calibration and failsafe decisions are made ONLY by the medium task.
+ *  Every other source (CLI, MAVLink: GCS / companion computer) posts to the CommandRouter.
  *  The nav mode objects and alt_ctrl are owned by the medium task.
+ *
+ *  Tasks
+ *   high   500 Hz core 1 prio 5: IMU -> AHRS -> attitude/rate loops -> servos
+ *   medium  50 Hz core 0 prio 3: RC, commands, arming, modes, failsafes, GPS, baro, battery, nav
+ *   link   100 Hz core 0 prio 2: MAVLink + text console (the only writer of the Serial port)
  */
 
 // Hardware / subsystems
@@ -51,10 +66,12 @@ MadgwickAHRS ahrs;            // high task only
 FlightControl flight_control; // control_mutex
 IBUS rc_input;                // medium task only
 PWMOutput pwm_output;         // high task only (after setup)
-Telemetry telemetry;          // low task only
 Navigation navigation;        // nav_mutex
-FlashManager flash_manager;
-WebServerHandler web_server;
+BatteryMonitor battery;       // battery_mutex
+MavlinkLink mav_link;         // link task only
+#if OW_WIFI
+WebServerHandler web_server;  // loop() only
+#endif
 
 // Navigation modes: medium task only
 RTLMode rtl_mode;
@@ -64,10 +81,11 @@ AltitudeController alt_ctrl;
 
 TaskHandle_t high_freq_task_handle;
 TaskHandle_t med_freq_task_handle;
-TaskHandle_t low_freq_task_handle;
+TaskHandle_t link_task_handle;
 
 struct SharedData {
     AttitudeData attitude;
+    float rates[3];            // body rates, rad/s
     IBUSData rc_data;
     ControlOutput control_output;
     FlightMode current_mode;
@@ -78,9 +96,12 @@ SemaphoreHandle_t rc_mutex;
 SemaphoreHandle_t control_mutex;
 SemaphoreHandle_t nav_mutex;
 SemaphoreHandle_t i2c_mutex;
+SemaphoreHandle_t battery_mutex;
 
 std::atomic<bool> g_imu_present{false};   // init succeeded at boot
-std::atomic<bool> g_imu_healthy{false};
+std::atomic<bool> g_gyro_calibrated{false};
+std::atomic<bool> g_imu_healthy{false};   // present, calibrated, fresh samples
+std::atomic<uint32_t> g_imu_last_fresh_ms{0};
 std::atomic<bool> g_mag_healthy{false};
 std::atomic<bool> g_baro_healthy{false};
 std::atomic<bool> g_armed{false};
@@ -89,9 +110,15 @@ std::atomic<bool> g_rc_failsafe{false};   // link lost > RC_FAILSAFE_TIMEOUT_MS
 std::atomic<bool> g_gps_valid{false};
 std::atomic<bool> g_gps_failsafe{false};
 std::atomic<bool> g_home_set{false};
+std::atomic<float> g_home_alt_msl{0.0f};
 std::atomic<float> g_ground_speed{0.0f};  // m/s, for AHRS centripetal compensation
-std::atomic<int>  g_mode_request{-1};     // FlightMode posted by CLI
-std::atomic<int>  g_arm_request{-1};      // 1 = arm, 0 = disarm
+std::atomic<int>  g_mode{MANUAL};         // mirror of the active mode for other tasks
+std::atomic<float> g_target_alt{0.0f};
+std::atomic<uint8_t> g_rtl_state{0};
+
+// Runtime gyro calibration handshake (medium task <-> high task)
+enum GyroCalState : int { GCAL_IDLE, GCAL_REQUESTED, GCAL_RUNNING, GCAL_DONE_OK, GCAL_DONE_FAIL };
+std::atomic<int> g_gyro_cal{GCAL_IDLE};
 
 template <typename F>
 static bool withLock(SemaphoreHandle_t m, TickType_t timeout, F fn) {
@@ -126,154 +153,9 @@ void blinkLED(int count, int delay_ms) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Serial CLI (runs in the low-frequency task)
-// ---------------------------------------------------------------------------
-static void printGains() {
-    float g[4][3];
-    withLock(control_mutex, pdMS_TO_TICKS(20), [&] {
-        const PID *p[4] = {&flight_control.getRollRatePID(), &flight_control.getPitchRatePID(),
-                           &flight_control.getRollAnglePID(), &flight_control.getPitchAnglePID()};
-        for (int i = 0; i < 4; i++) {
-            g[i][0] = p[i]->getKp(); g[i][1] = p[i]->getKi(); g[i][2] = p[i]->getKd();
-        }
-    });
-    const char *names[4] = {"RollRate ", "PitchRate", "RollAngle", "PitchAngle"};
-    for (int i = 0; i < 4; i++) {
-        Serial.printf("%s Kp=%.4f Ki=%.4f Kd=%.4f\n", names[i], g[i][0], g[i][1], g[i][2]);
-    }
-}
-
-static void handleCommand(char *line) {
-    char cmd[16] = {0}, arg1[32] = {0};
-    double d1 = 0, d2 = 0, d3 = 0;
-    int parsed = sscanf(line, "%15s %31s %lf %lf %lf", cmd, arg1, &d1, &d2, &d3);
-    for (char *p = cmd; *p; p++) *p = toupper(*p);
-    for (char *p = arg1; *p; p++) *p = toupper(*p);
-
-    if (strcmp(cmd, "SET") == 0) {
-        if (parsed != 5) {
-            Serial.println("Usage: SET <ROLL_RATE|PITCH_RATE|ROLL_ANGLE|PITCH_ANGLE> <KP> <KI> <KD>");
-            return;
-        }
-        float kp = d1, ki = d2, kd = d3;
-        bool known = true;
-        withLock(control_mutex, pdMS_TO_TICKS(20), [&] {
-            if (strcmp(arg1, "ROLL_RATE") == 0) flight_control.setRollRateGains(kp, ki, kd);
-            else if (strcmp(arg1, "PITCH_RATE") == 0) flight_control.setPitchRateGains(kp, ki, kd);
-            else if (strcmp(arg1, "ROLL_ANGLE") == 0) flight_control.setRollAngleGains(kp, ki, kd);
-            else if (strcmp(arg1, "PITCH_ANGLE") == 0) flight_control.setPitchAngleGains(kp, ki, kd);
-            else known = false;
-        });
-        if (known) Serial.printf("SET %s: %.4f %.4f %.4f\n", arg1, kp, ki, kd);
-        else Serial.printf("Unknown axis: %s\n", arg1);
-    }
-    else if (strcmp(cmd, "GET") == 0) {
-        printGains();
-    }
-    else if (strcmp(cmd, "SAVE") == 0 || strcmp(cmd, "LOAD") == 0 || strcmp(cmd, "RESET") == 0) {
-        if (g_armed) {
-            Serial.println("Refused: disarm first (flash access stalls both cores)");
-            return;
-        }
-        bool ok = true;
-        withLock(control_mutex, pdMS_TO_TICKS(100), [&] {
-            if (cmd[0] == 'S') { flight_control.saveToFlash(flash_manager); }
-            else if (cmd[0] == 'L') { ok = flash_manager.load(); flight_control.loadFromFlash(flash_manager); }
-            else { flight_control.resetGainsToDefaults(); }
-        });
-        if (cmd[0] == 'S') Serial.println("Config saved to flash");
-        else if (cmd[0] == 'L') Serial.println(ok ? "Config loaded from flash" : "No valid config in flash - defaults loaded");
-        else Serial.println("Gains reset to factory defaults (not saved)");
-    }
-    else if (strcmp(cmd, "RTL") == 0)       { g_mode_request = RTL; }
-    else if (strcmp(cmd, "AUTO") == 0)      { g_mode_request = AUTO; }
-    else if (strcmp(cmd, "LOITER") == 0)    { g_mode_request = LOITER; }
-    else if (strcmp(cmd, "FBWA") == 0)      { g_mode_request = FBWA; }
-    else if (strcmp(cmd, "STABILIZE") == 0) { g_mode_request = STABILIZE; }
-    else if (strcmp(cmd, "MANUAL") == 0)    { g_mode_request = MANUAL; }
-    else if (strcmp(cmd, "ARM") == 0)       { g_arm_request = 1; }
-    else if (strcmp(cmd, "DISARM") == 0)    { g_arm_request = 0; }
-    else if (strcmp(cmd, "WP") == 0) {
-        if (strcmp(arg1, "ADD") == 0 && parsed == 5) {
-            bool ok = false;
-            withLock(nav_mutex, pdMS_TO_TICKS(20), [&] { ok = navigation.addWaypoint(d1, d2, (float)d3); });
-            if (ok) Serial.printf("Waypoint added: %.7f %.7f %.1fm (above home)\n", d1, d2, d3);
-            else Serial.println("Waypoint rejected (list full or invalid lat/lon)");
-        }
-        else if (strcmp(arg1, "LIST") == 0) {
-            Waypoint wps[MAX_WAYPOINTS];
-            uint8_t n = 0, cur = 0;
-            withLock(nav_mutex, pdMS_TO_TICKS(20), [&] {
-                n = navigation.getNumWaypoints();
-                cur = navigation.getCurrentIndex();
-                for (uint8_t i = 0; i < n; i++) wps[i] = navigation.getWaypoint(i);
-            });
-            Serial.printf("Waypoints: %d (current: %d)\n", n, cur);
-            for (uint8_t i = 0; i < n; i++) {
-                Serial.printf("  %c%d: %.7f %.7f %.1fm\n", i == cur ? '>' : ' ', i,
-                              wps[i].latitude, wps[i].longitude, wps[i].altitude);
-            }
-        }
-        else if (strcmp(arg1, "CLEAR") == 0) {
-            withLock(nav_mutex, pdMS_TO_TICKS(20), [&] { navigation.clearWaypoints(); });
-            Serial.println("Waypoints cleared");
-        }
-        else {
-            Serial.println("Usage: WP ADD <lat> <lon> <alt_above_home> | WP LIST | WP CLEAR");
-        }
-    }
-    else if (strcmp(cmd, "GPS") == 0) {
-        GPSData g = {};
-        HomePosition h = {};
-        withLock(nav_mutex, pdMS_TO_TICKS(20), [&] { g = navigation.getGPSData(); h = navigation.getHome(); });
-        Serial.printf("GPS: valid=%d q=%d sats=%d lat=%.7f lon=%.7f alt=%.1fm spd=%.1fm/s crs=%.1f\n",
-                      g.fix_valid, g.fix_quality, g.satellites, g.latitude, g.longitude,
-                      g.altitude, g.ground_speed, g.course);
-        Serial.printf("Home: set=%d %.7f %.7f\n", h.set, h.latitude, h.longitude);
-    }
-    else if (strcmp(cmd, "BARO") == 0) {
-        float alt = 0, vs = 0;
-        withLock(nav_mutex, pdMS_TO_TICKS(20), [&] { alt = navigation.getBaroAltitude(); vs = navigation.getVerticalSpeed(); });
-        Serial.printf("Baro: alt=%.2fm (above arming point) vspeed=%.2fm/s healthy=%s\n",
-                      alt, vs, g_baro_healthy ? "yes" : "no");
-    }
-    else if (strcmp(cmd, "STATUS") == 0 || strcmp(cmd, "FAILSAFE") == 0) {
-        Serial.printf("armed=%d rc_lost=%d rc_fs=%d gps_valid=%d gps_fs=%d home=%d imu=%d mag=%d baro=%d\n",
-                      (int)g_armed, (int)g_rc_lost, (int)g_rc_failsafe, (int)g_gps_valid,
-                      (int)g_gps_failsafe, (int)g_home_set, (int)g_imu_healthy,
-                      (int)g_mag_healthy, (int)g_baro_healthy);
-    }
-    else if (strcmp(cmd, "HELP") == 0) {
-        Serial.println("--- Serial CLI Commands ---");
-        Serial.println("SET <AXIS> <KP> <KI> <KD>  Set PID gains (axis required)");
-        Serial.println("GET                        Print PID gains");
-        Serial.println("SAVE / LOAD / RESET        Config management (disarmed only)");
-        Serial.println("ARM / DISARM               Arm (throttle low, RC + IMU OK) / disarm");
-        Serial.println("RTL / AUTO / LOITER / FBWA / STABILIZE / MANUAL  Mode request");
-        Serial.println("WP ADD <lat> <lon> <alt>   Add waypoint (alt metres above home)");
-        Serial.println("WP LIST / WP CLEAR         Waypoint management");
-        Serial.println("GPS / BARO / STATUS        Sensor and failsafe status");
-    }
-    else {
-        Serial.printf("Unknown: %s (type HELP)\n", cmd);
-    }
-}
-
-void processSerialCommands() {
-    static char line[96];
-    static uint8_t pos = 0;
-
-    while (Serial.available() > 0) {
-        char c = Serial.read();
-        if (c == '\n' || c == '\r') {
-            line[pos] = '\0';
-            if (pos > 0) handleCommand(line);
-            pos = 0;
-        } else if (pos < sizeof(line) - 1) {
-            line[pos++] = c;
-        }
-    }
+static float readAdcVolts(int pin) {
+    if (pin < 0) return 0.0f;
+    return analogReadMilliVolts(pin) / 1000.0f;
 }
 
 // ---------------------------------------------------------------------------
@@ -286,23 +168,26 @@ void highFrequencyTask(void *parameter) {
     IBUSData rc = shared_data.rc_data;  // safe defaults: throttle low, failsafe
     ControlOutput out = {};
     uint32_t last_us = micros();
-    uint16_t imu_fail_count = 0;
+    uint32_t last_good_read_ms = millis();
+    uint32_t last_recovery_ms = 0;
+    uint32_t fresh_streak = 0;
     uint8_t mag_div = 0;
     uint8_t mag_fail_count = 0;
-    const uint16_t IMU_FAIL_LIMIT = HIGH_FREQ_RATE_HZ / 10;  // 100 ms
-
-    Serial.printf("High frequency task started (%d Hz)\n", HIGH_FREQ_RATE_HZ);
+    GyroCalAccumulator gyro_cal;
 
     while (1) {
         uint32_t now = micros();
+        uint32_t now_ms = millis();
         float dt = clampf((now - last_us) * 1e-6f, 0.0005f, 0.02f);
         last_us = now;
+        bool use_mag = params::getInt(P_AHRS_USE_MAG) == 1;
 
-        bool imu_ok = false, mag_read = false, mag_ok = false;
+        bool imu_ok = false, fresh = false, mag_read = false, mag_ok = false;
         if (g_imu_present) {
             withLock(i2c_mutex, pdMS_TO_TICKS(1), [&] {
                 imu_ok = imu.readScaled(imu_data);
-                if (imu_ok && g_mag_healthy && ++mag_div >= 5) {  // mag at 100 Hz
+                fresh = imu_ok && imu.lastSampleFresh();
+                if (imu_ok && use_mag && g_mag_healthy && ++mag_div >= 5) {  // mag at 100 Hz
                     mag_div = 0;
                     mag_read = true;
                     mag_ok = mag.readScaled(mag_data);
@@ -315,12 +200,57 @@ void highFrequencyTask(void *parameter) {
             else if (++mag_fail_count >= MAG_FAIL_THRESHOLD) g_mag_healthy = false;
         }
 
+        // ---- IMU health: time based, so a slow or hung bus cannot stretch the limit ----
+        if (imu_ok) last_good_read_ms = now_ms;
+        if (fresh) {
+            g_imu_last_fresh_ms = now_ms;
+            if (fresh_streak < 0xFFFFFFFF) fresh_streak++;
+        } else {
+            fresh_streak = 0;
+        }
+        bool stale = now_ms - g_imu_last_fresh_ms.load() > IMU_STALE_MS;
+        if (stale || !g_gyro_calibrated) {
+            g_imu_healthy = false;
+        } else if (!g_imu_healthy && fresh_streak >= HIGH_FREQ_RATE_HZ / 2) {
+            g_imu_healthy = true;  // 0.5 s of continuously fresh data before trusting it again
+        }
+        // Recovery: clock out a stuck bus, or re-wake a sensor that reset into sleep.
+        if (g_imu_present && now_ms - last_recovery_ms > 200) {
+            if (now_ms - last_good_read_ms > IMU_BUS_RECOVER_MS) {
+                last_recovery_ms = now_ms;
+                withLock(i2c_mutex, pdMS_TO_TICKS(1), [&] { i2c_bus::recover(); imu.wake(); });
+            } else if (stale) {
+                last_recovery_ms = now_ms;
+                withLock(i2c_mutex, pdMS_TO_TICKS(1), [&] { imu.wake(); });
+            }
+        }
+
+        // ---- Runtime gyro calibration (requested by the medium task, disarmed only) ----
+        int gc = g_gyro_cal.load();
+        if (gc == GCAL_REQUESTED) {
+            gyro_cal.reset();
+            g_gyro_cal = GCAL_RUNNING;
+        } else if (gc == GCAL_RUNNING && fresh) {
+            int16_t gx, gy, gz;
+            imu.getLastGyroRaw(gx, gy, gz);
+            gyro_cal.add(gx, gy, gz);
+            if (gyro_cal.count() >= GYRO_CAL_SAMPLES) {
+                if (gyro_cal.still(GYRO_CAL_MAX_STD_DPS * imu.gyroLsbPerDps())) {
+                    imu.setGyroBiasRaw(gyro_cal.mean(0), gyro_cal.mean(1), gyro_cal.mean(2));
+                    g_gyro_calibrated = true;
+                    g_gyro_cal = GCAL_DONE_OK;
+                } else {
+                    g_gyro_cal = GCAL_DONE_FAIL;
+                }
+            }
+        }
+
         if (imu_ok) {
-            imu_fail_count = 0;
-            g_imu_healthy = true;
             MPU6050Data a = imu_data;
             removeCentripetal(a, g_ground_speed);
-            if (g_mag_healthy) {
+            // Magnetometer fusion is off by default (AHRS_USE_MAG): an uncalibrated or
+            // motor-disturbed compass tilts the attitude, and no controller needs heading.
+            if (use_mag && g_mag_healthy) {
                 ahrs.update(a.gyro_x, a.gyro_y, a.gyro_z,
                             a.accel_x, a.accel_y, a.accel_z,
                             mag_data.mag_x, mag_data.mag_y, mag_data.mag_z,
@@ -330,14 +260,19 @@ void highFrequencyTask(void *parameter) {
                                a.accel_x, a.accel_y, a.accel_z,
                                a.timestamp);
             }
-        } else if (g_imu_present && imu_fail_count < 0xFFFF && ++imu_fail_count > IMU_FAIL_LIMIT) {
-            g_imu_healthy = false;  // medium task will drop to MANUAL
         }
 
         // AHRS runs in the sensor frame; control/nav/telemetry use the body frame.
         AttitudeData att = attitudeToBody(ahrs.getAttitude());
+        att.roll -= params::get(P_AHRS_TRIM_ROLL);    // level calibration
+        att.pitch -= params::get(P_AHRS_TRIM_PTCH);
         MPU6050Data imu_body = imuToBody(imu_data);
-        withLock(attitude_mutex, pdMS_TO_TICKS(1), [&] { shared_data.attitude = att; });
+        withLock(attitude_mutex, pdMS_TO_TICKS(1), [&] {
+            shared_data.attitude = att;
+            shared_data.rates[0] = imu_body.gyro_x;
+            shared_data.rates[1] = imu_body.gyro_y;
+            shared_data.rates[2] = imu_body.gyro_z;
+        });
         withLock(rc_mutex, pdMS_TO_TICKS(1), [&] { rc = shared_data.rc_data; });
 
         bool rc_lost = g_rc_lost;
@@ -357,9 +292,40 @@ void highFrequencyTask(void *parameter) {
 }
 
 // ---------------------------------------------------------------------------
-// Medium-frequency task: RC, arming, mode arbitration, failsafes, GPS, baro, nav
+// Medium-frequency task: RC, commands, arming, mode arbitration, failsafes,
+// GPS, baro, battery, nav
 // ---------------------------------------------------------------------------
 static FlightMode active_mode = MANUAL;  // medium task's view; mirrors shared_data.current_mode
+static BatteryState batt_state = BatteryState::BATT_NOT_PRESENT;
+
+static const char *sourceName(CmdSource s) { return s == CmdSource::MAVLINK ? "MAVLink" : "CLI"; }
+
+static void applyParams() {
+    withLock(control_mutex, pdMS_TO_TICKS(10), [&] {
+        flight_control.setRollRateGains(params::get(P_RLL_RATE_P), params::get(P_RLL_RATE_I), params::get(P_RLL_RATE_D));
+        flight_control.setPitchRateGains(params::get(P_PTCH_RATE_P), params::get(P_PTCH_RATE_I), params::get(P_PTCH_RATE_D));
+        flight_control.setRollAngleGains(params::get(P_RLL_ANG_P), params::get(P_RLL_ANG_I), params::get(P_RLL_ANG_D));
+        flight_control.setPitchAngleGains(params::get(P_PTCH_ANG_P), params::get(P_PTCH_ANG_I), params::get(P_PTCH_ANG_D));
+    });
+    RtlConfig rc;
+    rc.return_alt = params::get(P_RTL_ALT);
+    rc.alt_min = params::get(P_RTL_ALT_MIN);
+    rc.autoland_s = params::get(P_RTL_AUTOLAND);
+    rc.land_sink = params::get(P_LAND_SINK);
+    rc.flare_alt = params::get(P_LAND_FLARE_ALT);
+    rc.flare_pitch = params::get(P_LAND_FLARE_PTCH);
+    rtl_mode.setConfig(rc);
+    BatteryConfig bc;
+    bc.monitor = params::getInt(P_BATT_MONITOR);
+    bc.v_mult = params::get(P_BATT_V_MULT);
+    bc.a_per_v = params::get(P_BATT_A_PER_V);
+    bc.a_offset_v = params::get(P_BATT_A_OFFSET);
+    bc.cells = params::getInt(P_BATT_CELLS);
+    bc.capacity_mah = params::get(P_BATT_CAPACITY);
+    bc.low_cell_v = params::get(P_BATT_LOW_CELL);
+    bc.crit_cell_v = params::get(P_BATT_CRT_CELL);
+    withLock(battery_mutex, pdMS_TO_TICKS(10), [&] { battery.configure(bc); });
+}
 
 static bool enterMode(FlightMode m, const char *reason) {
     GPSData g = {};
@@ -384,13 +350,16 @@ static bool enterMode(FlightMode m, const char *reason) {
     else if (m == RTL && !home.set) refuse = "home not set";
     else if (m == AUTO && n_wp == 0) refuse = "no waypoints";
     if (refuse) {
-        Serial.printf("Mode %s refused (%s): %s\n", modeName(m), reason, refuse);
+        LOG_WARN("Mode %s refused (%s): %s", modeName(m), reason, refuse);
         return false;
     }
 
     switch (m) {
         case RTL:
             rtl_mode.enter(g, alt, home.latitude, home.longitude);
+            if (batt_state == BatteryState::BATT_CRITICAL && params::getInt(P_BATT_FS_CRT_ACT) == 1) {
+                rtl_mode.requestLand();
+            }
             break;
         case AUTO:
             if (mission_done) {
@@ -412,8 +381,9 @@ static bool enterMode(FlightMode m, const char *reason) {
         shared_data.current_mode = m;
     });
     if (done) {
-        if (m != active_mode) Serial.printf("Mode -> %s (%s)\n", modeName(m), reason);
+        if (m != active_mode) LOG_NOTICE("Mode -> %s (%s)", modeName(m), reason);
         active_mode = m;
+        g_mode = m;
     }
     return done;
 }
@@ -427,12 +397,25 @@ static void failsafeAction(const char *why) {
         enterMode(MANUAL, why);  // MANUAL + lost RC = neutral surfaces, motor off
         return;
     }
+    if (active_mode == RTL) return;  // already returning (possibly landing): don't restart it
     if (g_home_set && g_gps_valid && g_baro_healthy && enterMode(RTL, why)) {
         return;
     }
     enterMode(FBWA, why);
     setFailsafeOverride(true);  // circle gently, ignore RC
-    Serial.println("Failsafe: RTL unavailable, circling in FBWA");
+    LOG_CRIT("Failsafe: RTL unavailable, circling in FBWA");
+}
+
+// Battery failsafe: RTL when possible, otherwise only warn. Unlike the RC failsafe it never
+// takes the sticks away from a pilot who still has a link.
+static void batteryAction(const char *why, bool land) {
+    if (!g_imu_healthy) return;
+    bool in_rtl = active_mode == RTL;
+    if (!in_rtl && !(g_home_set && g_gps_valid && g_baro_healthy && enterMode(RTL, why))) {
+        LOG_CRIT("%s: RTL unavailable - land now", why);
+        return;
+    }
+    if (land) rtl_mode.requestLand();
 }
 
 static FlightMode switchModeFromRC(uint16_t ch) {
@@ -443,12 +426,23 @@ static FlightMode switchModeFromRC(uint16_t ch) {
 }
 
 static bool tryArm(const IBUSData &rc, bool rc_lost) {
+    const bool checks = params::getInt(P_ARMING_CHECK) == 1;
+    BatteryState bs = BatteryState::BATT_DISABLED;
+    withLock(battery_mutex, pdMS_TO_TICKS(5), [&] { bs = battery.state(); });
+
     const char *refuse = nullptr;
     if (rc_lost) refuse = "no RC link";
     else if (rc.channels[2] >= ARM_THROTTLE_MAX_US) refuse = "throttle not low";
+    else if (!g_gyro_calibrated) refuse = "gyro not calibrated (CAL GYRO, keep still)";
+    else if (g_gyro_cal != GCAL_IDLE) refuse = "calibration running";
     else if (!g_imu_healthy) refuse = "IMU not healthy";
+    else if (checks && params::getInt(P_RC_FS_VERIFIED) != 1)
+        refuse = "RC failsafe not verified: switch the transmitter off once";
+    else if (checks && bs == BatteryState::BATT_NOT_PRESENT)
+        refuse = "battery not detected (BATT_MONITOR 0 if not wired)";
+    else if (checks && (bs == BatteryState::BATT_LOW || bs == BatteryState::BATT_CRITICAL)) refuse = "battery low";
     if (refuse) {
-        Serial.printf("Arm refused: %s\n", refuse);
+        LOG_WARN("Arm refused: %s", refuse);
         return false;
     }
 
@@ -460,6 +454,7 @@ static bool tryArm(const IBUSData &rc, bool rc_lost) {
         g = navigation.getGPSData();
         if (g_gps_valid && g.satellites >= GPS_HOME_MIN_SATS) {
             navigation.setHome(g.latitude, g.longitude, 0.0f);
+            g_home_alt_msl = g.altitude;
             g_home_set = true;
         }
     });
@@ -468,20 +463,25 @@ static bool tryArm(const IBUSData &rc, bool rc_lost) {
         return false;
     }
     g_armed = true;
-    Serial.printf("ARMED (home %s)\n", g_home_set ? "set" : "NOT set - RTL unavailable");
+    LOG_NOTICE("ARMED (home %s)", g_home_set ? "set" : "NOT set - RTL unavailable");
     return true;
 }
 
 static void disarm(const char *why) {
     withLock(control_mutex, pdMS_TO_TICKS(5), [&] { flight_control.setArmed(false); });
     g_armed = false;
-    Serial.printf("DISARMED (%s)\n", why);
+    LOG_NOTICE("DISARMED (%s)", why);
 }
 
-static void handleArming(const IBUSData &rc, bool rc_lost) {
+static bool movingFast() {
+    float gs = 0.0f;
+    withLock(nav_mutex, pdMS_TO_TICKS(5), [&] { gs = navigation.getGPSData().ground_speed; });
+    return g_gps_valid && gs > DISARM_MAX_GROUNDSPEED_MS;
+}
+
+static void handleArmingSticks(const IBUSData &rc, bool rc_lost) {
     static uint32_t arm_hold_start = 0;
     static uint32_t disarm_hold_start = 0;
-    int req = g_arm_request.exchange(-1);
 
     bool thr_low = !rc_lost && rc.channels[2] < ARM_THROTTLE_MAX_US;
     uint32_t now = millis();
@@ -493,17 +493,12 @@ static void handleArming(const IBUSData &rc, bool rc_lost) {
         } else {
             arm_hold_start = 0;
         }
-        bool gesture = arm_hold_start && (now - arm_hold_start > ARM_HOLD_MS);
-        if (req == 1 || gesture) {
+        if (arm_hold_start && (now - arm_hold_start > ARM_HOLD_MS)) {
             arm_hold_start = 0;
             tryArm(rc, rc_lost);
         }
     } else {
         arm_hold_start = 0;
-        if (req == 0) {
-            disarm("CLI");
-            return;
-        }
         if (thr_low && rc.channels[3] < ARM_RUDDER_DISARM_US) {
             if (!disarm_hold_start) disarm_hold_start = now | 1;
         } else {
@@ -511,15 +506,141 @@ static void handleArming(const IBUSData &rc, bool rc_lost) {
         }
         if (disarm_hold_start && (now - disarm_hold_start > ARM_HOLD_MS)) {
             disarm_hold_start = 0;
-            float gs = 0.0f;
-            withLock(nav_mutex, pdMS_TO_TICKS(5), [&] { gs = navigation.getGPSData().ground_speed; });
-            if (g_gps_valid && gs > DISARM_MAX_GROUNDSPEED_MS) {
-                Serial.println("Disarm refused: moving (use CLI DISARM to force)");
-            } else {
-                disarm("rudder");
-            }
+            if (movingFast()) LOG_WARN("Disarm refused: moving (use DISARM FORCE)");
+            else disarm("rudder");
         }
     }
+}
+
+// Level calibration: average the (trimmed) attitude for 2 s, add it to the trim.
+struct LevelCal {
+    bool active = false;
+    uint32_t ticket = 0;
+    int n = 0;
+    double sr = 0, sp = 0, srr = 0, spp = 0;
+};
+static LevelCal level_cal;
+static uint32_t gyro_cal_ticket = 0;
+
+static void processCommand(const Command &c, const IBUSData &rc, bool rc_lost) {
+    const char *src = sourceName(c.source);
+    CmdResult res = CmdResult::DENIED;
+    bool disarmed_only = c.type == CmdType::CAL_GYRO || c.type == CmdType::CAL_LEVEL ||
+                         c.type == CmdType::CAL_BATT || c.type == CmdType::PARAMS_SAVE ||
+                         c.type == CmdType::PARAMS_LOAD || c.type == CmdType::PARAMS_RESET;
+    if (disarmed_only && g_armed) {
+        LOG_WARN("Refused: disarm first (flash access stalls both cores)");
+        g_commands.complete(c.ticket, CmdResult::DENIED);
+        return;
+    }
+
+    switch (c.type) {
+        case CmdType::SET_MODE:
+            res = enterMode((FlightMode)c.arg, src) ? CmdResult::ACCEPTED : CmdResult::DENIED;
+            break;
+        case CmdType::ARM:
+            res = (g_armed || tryArm(rc, rc_lost)) ? CmdResult::ACCEPTED : CmdResult::DENIED;
+            break;
+        case CmdType::DISARM:
+            if (!g_armed) res = CmdResult::ACCEPTED;
+            else if (c.arg != 1 && movingFast()) LOG_WARN("Disarm refused: moving (use DISARM FORCE)");
+            else { disarm(src); res = CmdResult::ACCEPTED; }
+            break;
+        case CmdType::RTL_LAND:
+            if (active_mode == RTL || enterMode(RTL, src)) {
+                rtl_mode.requestLand();
+                LOG_NOTICE("RTL: landing at home");
+                res = CmdResult::ACCEPTED;
+            }
+            break;
+        case CmdType::PARAMS_SAVE:
+            if (params::save()) { LOG_INFO("Config saved to flash"); res = CmdResult::ACCEPTED; }
+            else { LOG_ERR("Parameter save failed"); res = CmdResult::FAILED; }
+            break;
+        case CmdType::PARAMS_LOAD: {
+            int n = params::begin();
+            LOG_INFO(n > 0 ? "Config loaded from flash" : "No valid config in flash - defaults loaded");
+            res = CmdResult::ACCEPTED;
+            break;
+        }
+        case CmdType::PARAMS_RESET:
+            params::resetToDefaults();
+            LOG_INFO("Parameters reset to defaults (saved on next disarmed idle)");
+            res = CmdResult::ACCEPTED;
+            break;
+        case CmdType::CAL_GYRO:
+            if (g_gyro_cal != GCAL_IDLE || level_cal.active) { LOG_WARN("Calibration already running"); break; }
+            if (!g_imu_present) { LOG_WARN("Gyro calibration: no IMU"); break; }
+            LOG_INFO("Gyro calibration: keep the aircraft still (2 s)");
+            gyro_cal_ticket = c.ticket;
+            g_gyro_cal = GCAL_REQUESTED;
+            return;  // completed later
+        case CmdType::CAL_LEVEL:
+            if (g_gyro_cal != GCAL_IDLE || level_cal.active) { LOG_WARN("Calibration already running"); break; }
+            if (!g_imu_healthy) { LOG_WARN("Level calibration: IMU not healthy"); break; }
+            LOG_INFO("Level calibration: hold the aircraft in level flight attitude (2 s)");
+            level_cal = LevelCal();
+            level_cal.active = true;
+            level_cal.ticket = c.ticket;
+            return;  // completed later
+        case CmdType::CAL_BATT: {
+            float v = 0;
+            withLock(battery_mutex, pdMS_TO_TICKS(5), [&] { v = battery.voltage(); });
+            if (v < 1.0f || c.farg <= 0) { LOG_WARN("Battery calibration: no voltage reading"); break; }
+            float mult = params::get(P_BATT_V_MULT) * c.farg / v;
+            ParamSetResult r = params::set(P_BATT_V_MULT, mult, false);
+            if (r == ParamSetResult::OK) {
+                LOG_INFO("BATT_V_MULT = %.3f (read %.2f V, measured %.2f V)", mult, v, c.farg);
+                res = CmdResult::ACCEPTED;
+            } else {
+                LOG_WARN("Battery calibration: BATT_V_MULT %.3f %s", mult, params::resultText(r));
+            }
+            break;
+        }
+        case CmdType::NONE:
+            break;
+    }
+    g_commands.complete(c.ticket, res);
+}
+
+static void updateCalibrations() {
+    int gc = g_gyro_cal.load();
+    if (gc == GCAL_DONE_OK || gc == GCAL_DONE_FAIL) {
+        if (gc == GCAL_DONE_OK) LOG_INFO("Gyro calibration done");
+        else LOG_WARN("Gyro calibration failed: aircraft moved");
+        g_commands.complete(gyro_cal_ticket, gc == GCAL_DONE_OK ? CmdResult::ACCEPTED : CmdResult::FAILED);
+        g_gyro_cal = GCAL_IDLE;
+    }
+
+    if (!level_cal.active) return;
+    if (g_armed) {
+        level_cal.active = false;
+        g_commands.complete(level_cal.ticket, CmdResult::DENIED);
+        return;
+    }
+    AttitudeData a = {};
+    withLock(attitude_mutex, pdMS_TO_TICKS(2), [&] { a = shared_data.attitude; });
+    level_cal.sr += a.roll; level_cal.sp += a.pitch;
+    level_cal.srr += a.roll * a.roll; level_cal.spp += a.pitch * a.pitch;
+    if (++level_cal.n < MED_FREQ_RATE_HZ * 2) return;
+    level_cal.active = false;
+    double n = level_cal.n;
+    double mr = level_cal.sr / n, mp = level_cal.sp / n;
+    double sdr = sqrt(fmax(0.0, level_cal.srr / n - mr * mr)), sdp = sqrt(fmax(0.0, level_cal.spp / n - mp * mp));
+    if (sdr > 0.01 || sdp > 0.01) {  // > ~0.6 deg wobble
+        LOG_WARN("Level calibration failed: aircraft moved");
+        g_commands.complete(level_cal.ticket, CmdResult::FAILED);
+        return;
+    }
+    float tr = params::get(P_AHRS_TRIM_ROLL) + (float)mr, tp = params::get(P_AHRS_TRIM_PTCH) + (float)mp;
+    if (params::set(P_AHRS_TRIM_ROLL, tr, false) != ParamSetResult::OK ||
+        params::set(P_AHRS_TRIM_PTCH, tp, false) != ParamSetResult::OK) {
+        LOG_WARN("Level calibration failed: more than 20 deg off - check board orientation");
+        g_commands.complete(level_cal.ticket, CmdResult::FAILED);
+        return;
+    }
+    LOG_INFO("Level trim: roll %.2f deg, pitch %.2f deg", tr * 57.2958f, tp * 57.2958f);
+    g_commands.complete(level_cal.ticket, CmdResult::ACCEPTED);
 }
 
 void mediumFrequencyTask(void *parameter) {
@@ -527,15 +648,32 @@ void mediumFrequencyTask(void *parameter) {
     const float dt = MED_FREQ_PERIOD_MS / 1000.0f;
     uint32_t rc_lost_since = 0;
     bool rc_lost_timing = false;
+    bool rc_prev_lost = true, rc_ever_valid = false;
     int last_switch_mode = -1;  // -1 = re-apply switch position on next valid RC
     uint32_t gps_last_valid_time = 0;
     bool gps_ever_valid = false;
     uint32_t last_mag_retry = 0;
     uint8_t baro_fail_count = 0;
-
-    Serial.println("Medium frequency task started (50 Hz)");
+    uint32_t params_seen = params::version();
+    uint32_t params_saved = params_seen;
+    uint32_t params_changed_at = 0;
+    bool imu_was_healthy = g_imu_healthy;
+    uint32_t landed_since = 0;
 
     while (1) {
+        uint32_t now = millis();
+
+        // ---- Parameters: apply changes, persist them once disarmed ------------
+        uint32_t pv = params::version();
+        if (pv != params_seen) {
+            params_seen = pv;
+            params_changed_at = now;
+            applyParams();
+        }
+        if (pv != params_saved && !g_armed && now - params_changed_at > 1000) {
+            if (params::save()) params_saved = pv;
+        }
+
         // ---- RC input -------------------------------------------------------
         rc_input.update();
         IBUSData rc = rc_input.getData();
@@ -545,14 +683,24 @@ void mediumFrequencyTask(void *parameter) {
         bool rc_lost = rc_input.isFailsafe();
         g_rc_lost = rc_lost;
 
+        // Receiver failsafe check: the link must be seen to drop (frames stop, or throttle
+        // goes below RC_FS_THROTTLE_US) at least once. A receiver set to "hold" never does,
+        // and the FC could not detect a real link loss in flight.
+        if (!rc_lost) rc_ever_valid = true;
+        if (rc_lost && !rc_prev_lost && rc_ever_valid && !g_armed && params::getInt(P_RC_FS_VERIFIED) != 1) {
+            params::set(P_RC_FS_VERIFIED, 1.0f, false);
+            LOG_NOTICE("RC failsafe verified: receiver reports link loss");
+        }
+        rc_prev_lost = rc_lost;
+
         if (rc_lost) {
             if (!rc_lost_timing) {
-                rc_lost_since = millis();
+                rc_lost_since = now;
                 rc_lost_timing = true;
             }
-            if (!g_rc_failsafe && millis() - rc_lost_since > RC_FAILSAFE_TIMEOUT_MS) {
+            if (!g_rc_failsafe && now - rc_lost_since > RC_FAILSAFE_TIMEOUT_MS) {
                 g_rc_failsafe = true;
-                Serial.println("RC FAILSAFE");
+                LOG_CRIT("RC FAILSAFE");
                 if (g_armed) failsafeAction("RC failsafe");
             }
         } else {
@@ -561,17 +709,23 @@ void mediumFrequencyTask(void *parameter) {
                 g_rc_failsafe = false;
                 setFailsafeOverride(false);
                 last_switch_mode = -1;  // pilot regains control via the mode switch
-                Serial.println("RC restored");
+                LOG_NOTICE("RC restored");
             }
         }
 
-        // ---- Arming ---------------------------------------------------------
-        handleArming(rc, rc_lost);
+        // ---- Arming (sticks) --------------------------------------------------
+        handleArmingSticks(rc, rc_lost);
 
         // ---- Mode arbitration -----------------------------------------------
-        // Priority: failsafe > IMU failure > RC switch change > CLI request.
-        // The switch is edge-triggered, so CLI/auto modes stick until it moves.
-        if (!g_imu_healthy && active_mode != MANUAL) {
+        // Priority: failsafe > IMU failure > RC switch change > commands (CLI/MAVLink).
+        // The switch is edge-triggered, so commanded/auto modes stick until it moves.
+        bool imu_ok = g_imu_healthy;
+        if (imu_ok != imu_was_healthy) {
+            if (!imu_ok) LOG_CRIT("IMU FAILURE (no fresh data for %d ms)", IMU_STALE_MS);
+            else LOG_NOTICE("IMU recovered");
+            imu_was_healthy = imu_ok;
+        }
+        if (!imu_ok && active_mode != MANUAL) {
             enterMode(MANUAL, "IMU failure");
         }
         if (!rc_lost && !g_rc_failsafe) {
@@ -581,10 +735,9 @@ void mediumFrequencyTask(void *parameter) {
                 enterMode(sw, "RC switch");
             }
         }
-        int req = g_mode_request.exchange(-1);
-        if (req >= 0) {
-            enterMode((FlightMode)req, "CLI");
-        }
+        Command cmd;
+        for (int i = 0; i < 4 && g_commands.take(cmd); i++) processCommand(cmd, rc, rc_lost);
+        updateCalibrations();
 
         // ---- GPS --------------------------------------------------------------
         gps.update();
@@ -593,7 +746,7 @@ void mediumFrequencyTask(void *parameter) {
             bool valid = g.fix_valid && g.satellites >= 4;
             g_gps_valid = valid;
             if (valid) {
-                gps_last_valid_time = millis();
+                gps_last_valid_time = now;
                 gps_ever_valid = true;
                 g_ground_speed = g.ground_speed;
             }
@@ -603,19 +756,20 @@ void mediumFrequencyTask(void *parameter) {
                 // Never restored from flash: that would RTL to a previous field.
                 if (valid && !g_home_set && !g_armed && g.satellites >= GPS_HOME_MIN_SATS) {
                     navigation.setHome(g.latitude, g.longitude, 0.0f);
+                    g_home_alt_msl = g.altitude;
                     g_home_set = true;
-                    Serial.printf("Home set: %.7f %.7f\n", g.latitude, g.longitude);
+                    LOG_INFO("Home set: %.7f %.7f", g.latitude, g.longitude);
                 }
             });
         }
 
-        if (millis() - gps_last_valid_time > GPS_FAILSAFE_TIMEOUT_MS) {
+        if (now - gps_last_valid_time > GPS_FAILSAFE_TIMEOUT_MS) {
             g_gps_valid = false;
             // No speed measurement: assume cruise speed while armed (better than none in turns)
             g_ground_speed = g_armed ? NAV_CRUISE_SPEED_MS : 0.0f;
             if (!g_gps_failsafe) {
                 g_gps_failsafe = true;
-                if (gps_ever_valid) Serial.println("GPS FAILSAFE");
+                if (gps_ever_valid) LOG_CRIT("GPS FAILSAFE");
                 if (isNavMode(active_mode)) {
                     enterMode(FBWA, "GPS failsafe");
                     if (g_rc_failsafe) setFailsafeOverride(true);
@@ -643,19 +797,47 @@ void mediumFrequencyTask(void *parameter) {
             }
         }
 
+        // ---- Battery -----------------------------------------------------------
+        {
+            float av = readAdcVolts(PIN_BATT_VOLTAGE), ai = readAdcVolts(PIN_BATT_CURRENT);
+            BatteryState bs = batt_state;
+            float cell = 0;
+            withLock(battery_mutex, pdMS_TO_TICKS(2), [&] {
+                battery.update(av, ai, dt, g_armed);
+                bs = battery.state();
+                cell = battery.cellVoltage();
+            });
+            if (bs != batt_state) {
+                if (bs == BatteryState::BATT_LOW) {
+                    LOG_CRIT("BATTERY LOW (%.2f V/cell)", cell);
+                    if (g_armed && params::getInt(P_BATT_FS_LOW_ACT) == 1) batteryAction("battery low", false);
+                } else if (bs == BatteryState::BATT_CRITICAL) {
+                    LOG_CRIT("BATTERY CRITICAL (%.2f V/cell): land", cell);
+                    if (g_armed && params::getInt(P_BATT_FS_CRT_ACT) == 1) batteryAction("battery critical", true);
+                }
+                batt_state = bs;
+            }
+            // New pack while disarmed: re-arm the latches.
+            if (!g_armed && (bs == BatteryState::BATT_LOW || bs == BatteryState::BATT_CRITICAL) && cell > params::get(P_BATT_LOW_CELL) + 0.1f) {
+                withLock(battery_mutex, pdMS_TO_TICKS(2), [&] { battery.resetLatches(); });
+            }
+        }
+
         // ---- Navigation --------------------------------------------------------
         if (isNavMode(active_mode)) {
-            float roll = 0.0f, alt = 0.0f, vs = 0.0f, target_alt = 0.0f;
-            bool got = false, complete = false;
+            float roll = 0.0f, alt = 0.0f, vs = 0.0f, target_alt = 0.0f, gs = 0.0f;
+            bool got = false, complete = false, flare = false;
             withLock(nav_mutex, pdMS_TO_TICKS(2), [&] {
                 GPSData g = navigation.getGPSData();
                 alt = navigation.getBaroAltitude();
                 vs = navigation.getVerticalSpeed();
+                gs = g.ground_speed;
                 switch (active_mode) {
                     case RTL:
                         rtl_mode.update(g, alt, g.ground_speed, g.course, dt);
                         roll = rtl_mode.getDesiredRoll();
                         target_alt = rtl_mode.getTargetAltitude();
+                        flare = rtl_mode.isFlaring();
                         break;
                     case AUTO:
                         auto_mode.update(g, alt, g.ground_speed, g.course, dt);
@@ -673,10 +855,21 @@ void mediumFrequencyTask(void *parameter) {
                 }
                 got = true;
             });
+            g_target_alt = target_alt;
+            g_rtl_state = (uint8_t)rtl_mode.getState();
 
             if (complete) {
-                Serial.println("AUTO: mission complete");
+                LOG_INFO("AUTO: mission complete");
                 if (!enterMode(RTL, "mission complete")) enterMode(LOITER, "mission complete");
+            } else if (got && flare) {
+                // Final glide: motor off, wings level, slight nose up. Disarm once stopped.
+                withLock(control_mutex, pdMS_TO_TICKS(2), [&] {
+                    flight_control.setNavOutputs(0.0f, rtl_mode.getFlarePitch(), 0.0f);
+                });
+                bool stopped = alt < 1.5f && (!g_gps_valid || gs < 2.0f);
+                if (!stopped) landed_since = 0;
+                else if (!landed_since) landed_since = now | 1;
+                else if (g_armed && now - landed_since > 3000) disarm("landed");
             } else if (got) {
                 alt_ctrl.update(target_alt, alt, vs, dt);
                 float pitch = alt_ctrl.getDesiredPitch();
@@ -688,13 +881,13 @@ void mediumFrequencyTask(void *parameter) {
         }
 
         // ---- Magnetometer recovery (disarmed only: configure() blocks the bus) --
-        if (!g_mag_healthy && !g_armed && millis() - last_mag_retry > 1000) {
-            last_mag_retry = millis();
+        if (params::getInt(P_AHRS_USE_MAG) == 1 && !g_mag_healthy && !g_armed && now - last_mag_retry > 1000) {
+            last_mag_retry = now;
             bool ok = false;
             withLock(i2c_mutex, pdMS_TO_TICKS(5), [&] { ok = mag.detectDevice() && mag.configure(); });
             if (ok) {
                 g_mag_healthy = true;
-                Serial.println("Magnetometer re-initialized");
+                LOG_INFO("Magnetometer re-initialized");
             }
         }
 
@@ -703,60 +896,133 @@ void mediumFrequencyTask(void *parameter) {
 }
 
 // ---------------------------------------------------------------------------
-// Low-frequency task: CLI + telemetry + status print
+// Link task: MAVLink + text console. The only task that writes to Serial.
 // ---------------------------------------------------------------------------
-void lowFrequencyTask(void *parameter) {
+class SerialLinkPort : public LinkPort {
+public:
+    int available() override { return Serial.available(); }
+    int read() override { return Serial.read(); }
+    size_t write(const uint8_t *data, size_t n) override { return Serial.write(data, n); }
+};
+static SerialLinkPort serial_port;
+
+void linkTask(void *parameter) {
     TickType_t last_wake_time = xTaskGetTickCount();
-    uint32_t loop_count = 0;
-
-    Serial.println("Low frequency task started (10 Hz)");
-
+    log_set_direct(false);
     while (1) {
-        processSerialCommands();
-
-        // Snapshot each piece under its own lock - never nest.
-        AttitudeData att = {};
-        IBUSData rc = {};
-        ControlOutput out = {};
-        FlightMode mode = MANUAL;
-        withLock(attitude_mutex, pdMS_TO_TICKS(2), [&] { att = shared_data.attitude; });
-        withLock(rc_mutex, pdMS_TO_TICKS(2), [&] { rc = shared_data.rc_data; });
-        withLock(control_mutex, pdMS_TO_TICKS(2), [&] {
-            out = shared_data.control_output;
-            mode = shared_data.current_mode;
-        });
-
-        uint8_t flags = 0;
-        if (g_mag_healthy)  flags |= TELEMETRY_FLAG_MAG_HEALTHY;
-        if (g_home_set)     flags |= TELEMETRY_FLAG_HOME_SET;
-        if (g_gps_valid)    flags |= TELEMETRY_FLAG_GPS_FIX;
-        if (g_rc_failsafe)  flags |= TELEMETRY_FLAG_RC_FS;
-        if (g_gps_failsafe) flags |= TELEMETRY_FLAG_GPS_FS;
-        if (g_armed)        flags |= TELEMETRY_FLAG_ARMED;
-        if (g_imu_healthy)  flags |= TELEMETRY_FLAG_IMU_HEALTHY;
-
-        telemetry.update(att, rc, out, mode, flags);
-        telemetry.sendPacket();
-
-        if (++loop_count >= LOW_FREQ_RATE_HZ) {
-            loop_count = 0;
-            float alt = 0.0f;
-            withLock(nav_mutex, pdMS_TO_TICKS(2), [&] { alt = navigation.getBaroAltitude(); });
-            Serial.printf("Roll: %.1f, Pitch: %.1f, Yaw: %.1f, Mode: %s, %s, Mag: %s, GPS: %s, Alt: %.1fm\n",
-                          att.roll * 180.0f / M_PI, att.pitch * 180.0f / M_PI, att.yaw * 180.0f / M_PI,
-                          modeName(mode), g_armed ? "ARMED" : "disarmed",
-                          g_mag_healthy ? "OK" : "FALLBACK",
-                          g_gps_valid ? "OK" : "NO_FIX", alt);
-        }
-
-        vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(LOW_FREQ_PERIOD_MS));
+        mav_link.update(millis());
+        vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(LINK_PERIOD_MS));
     }
 }
 
 // ---------------------------------------------------------------------------
-void setup() {
-    Serial.begin(115200);
+// Vehicle interface for the link / CLI (see system/vehicle.h)
+// ---------------------------------------------------------------------------
+namespace vehicle {
 
+void snapshot(VehicleSnapshot &v) {
+    memset(&v, 0, sizeof(v));
+    v.time_ms = millis();
+    withLock(attitude_mutex, pdMS_TO_TICKS(2), [&] {
+        v.roll = shared_data.attitude.roll;
+        v.pitch = shared_data.attitude.pitch;
+        v.yaw = shared_data.attitude.yaw;
+        v.roll_rate = shared_data.rates[0];
+        v.pitch_rate = shared_data.rates[1];
+        v.yaw_rate = shared_data.rates[2];
+    });
+    withLock(control_mutex, pdMS_TO_TICKS(2), [&] {
+        v.mode = shared_data.current_mode;
+        v.out_aileron = shared_data.control_output.aileron;
+        v.out_elevator = shared_data.control_output.elevator;
+        v.out_throttle = shared_data.control_output.throttle;
+        v.out_rudder = shared_data.control_output.rudder;
+    });
+    withLock(rc_mutex, pdMS_TO_TICKS(2), [&] {
+        for (int i = 0; i < 8; i++) v.rc[i] = shared_data.rc_data.channels[i];
+    });
+    withLock(nav_mutex, pdMS_TO_TICKS(2), [&] {
+        v.gps = navigation.getGPSData();
+        v.home = navigation.getHome();
+        v.alt_rel = navigation.getBaroAltitude();
+        v.climb_rate = navigation.getVerticalSpeed();
+        v.wp_current = navigation.getCurrentIndex();
+        v.wp_count = navigation.getNumWaypoints();
+    });
+    withLock(battery_mutex, pdMS_TO_TICKS(2), [&] {
+        v.batt_v = battery.voltage();
+        v.batt_a = battery.current();
+        v.batt_mah = battery.consumedMah();
+        v.batt_remaining = (int8_t)battery.remainingPercent();
+        v.batt_state = (uint8_t)battery.state();
+        v.batt_cells = (uint8_t)battery.cells();
+        v.batt_has_current = battery.hasCurrent();
+    });
+    v.armed = g_armed;
+    v.home_alt_msl = g_home_alt_msl;
+    v.gps_valid = g_gps_valid;
+    v.gps_failsafe = g_gps_failsafe;
+    v.target_alt = g_target_alt;
+    v.rc_lost = g_rc_lost;
+    v.rc_failsafe = g_rc_failsafe;
+    v.imu_ok = g_imu_healthy;
+    v.mag_ok = g_mag_healthy && params::getInt(P_AHRS_USE_MAG) == 1;
+    v.baro_ok = g_baro_healthy;
+    v.gyro_calibrated = g_gyro_calibrated;
+    v.rc_fs_verified = params::getInt(P_RC_FS_VERIFIED) == 1;
+    v.rtl_state = g_rtl_state;
+}
+
+int missionCount() {
+    int n = 0;
+    withLock(nav_mutex, pdMS_TO_TICKS(5), [&] { n = navigation.getNumWaypoints(); });
+    return n;
+}
+
+bool missionGet(int index, Waypoint &out) {
+    bool ok = false;
+    withLock(nav_mutex, pdMS_TO_TICKS(5), [&] {
+        if (index >= 0 && index < navigation.getNumWaypoints()) {
+            out = navigation.getWaypoint(index);
+            ok = true;
+        }
+    });
+    return ok;
+}
+
+bool missionReplace(const Waypoint *wps, int n, const char **why) {
+    if (g_mode == AUTO) { *why = "switch out of AUTO first"; return false; }
+    if (n < 0 || n > MAX_WAYPOINTS) { *why = "too many waypoints"; return false; }
+    bool ok = true;
+    if (!withLock(nav_mutex, pdMS_TO_TICKS(10), [&] {
+            navigation.clearWaypoints();
+            for (int i = 0; i < n && ok; i++) ok = navigation.addWaypoint(wps[i].latitude, wps[i].longitude, wps[i].altitude);
+            if (!ok) navigation.clearWaypoints();
+        })) {
+        *why = "busy";
+        return false;
+    }
+    if (!ok) *why = "invalid waypoint";
+    return ok;
+}
+
+bool missionSetCurrent(int index) {
+    bool ok = false;
+    withLock(nav_mutex, pdMS_TO_TICKS(5), [&] { ok = index >= 0 && navigation.setCurrentIndex((uint8_t)index); });
+    return ok;
+}
+
+void reboot() {
+#ifdef ARDUINO
+    delay(100);
+    ESP.restart();
+#endif
+}
+
+}  // namespace vehicle
+
+// ---------------------------------------------------------------------------
+void setup() {
     // Outputs first: servos neutral, throttle at minimum, as early as possible.
     pwm_output.begin();
     ServoConfig aileron_config  = {SERVO_AILERON_PIN,  LEDC_CHANNEL_0, PWM_MIN_US, PWM_MAX_US, -1.0f, 1.0f};
@@ -772,10 +1038,21 @@ void setup() {
     pwm_output.writeServo(LEDC_CHANNEL_2, 0.0f);
     pwm_output.writeServo(LEDC_CHANNEL_3, 0.0f);
 
+    // Console / MAVLink port. The flight build moves UART0 from the USB bridge (GPIO1/3)
+    // to the companion-computer header; the ROM bootloader still flashes over USB.
+#ifdef ARDUINO
+    Serial.setRxBufferSize(2048);
+#endif
+#if OW_LINK_UART0_REMAP
+    Serial.begin(OW_LINK_BAUD, SERIAL_8N1, PIN_LINK_RX, PIN_LINK_TX);
+#else
+    Serial.begin(OW_LINK_BAUD);
+#endif
+    log_init();
+    log_set_direct(true);
+
     delay(1000);
-    Serial.println("========================================");
-    Serial.println("OpenWing Flight Controller Initializing");
-    Serial.println("========================================");
+    LOG_INFO("OpenWing flight controller (%s) initializing", BOARD_NAME);
 
     pinMode(PIN_LED_STATUS, OUTPUT);
     blinkLED(3, 100);
@@ -785,88 +1062,68 @@ void setup() {
     control_mutex = xSemaphoreCreateMutex();
     nav_mutex = xSemaphoreCreateMutex();
     i2c_mutex = xSemaphoreCreateMutex();
-    if (!attitude_mutex || !rc_mutex || !control_mutex || !nav_mutex || !i2c_mutex) {
-        Serial.println("ERROR: Mutex creation failed!");
+    battery_mutex = xSemaphoreCreateMutex();
+    if (!attitude_mutex || !rc_mutex || !control_mutex || !nav_mutex || !i2c_mutex || !battery_mutex) {
+        LOG_CRIT("ERROR: Mutex creation failed!");
         while (1) blinkLED(1, 50);
     }
+    g_commands.begin();
 
-    if (flash_manager.begin()) {
-        Serial.println("Config loaded from flash");
-    } else {
-        Serial.println("No valid config in flash - using defaults");
-    }
-    PersistentConfig &cfg = flash_manager.getConfig();
+    int restored = params::begin();
+    LOG_INFO("Parameters: %d restored from flash, %d total", restored, params::count());
 
-    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, I2C_FREQ);
-    Serial.println("I2C initialized");
+    i2c_bus::begin(I2C_SDA_PIN, I2C_SCL_PIN, I2C_FREQ, I2C_TIMEOUT_MS);
 
     if (!imu.begin()) {
-        Serial.println("ERROR: MPU6050 init failed - MANUAL only");
+        LOG_ERR("ERROR: IMU init failed - MANUAL only");
     } else if (!imu.configure(HIGH_FREQ_RATE_HZ)) {
-        Serial.println("ERROR: MPU6050 config failed - MANUAL only");
+        LOG_ERR("ERROR: IMU config failed - MANUAL only");
     } else {
-        Serial.printf("MPU6050 configured at %d Hz\n", HIGH_FREQ_RATE_HZ);
-        Serial.println("Calibrating gyro - keep the aircraft still...");
-        if (imu.calibrateGyro(500)) {
-            g_imu_present = true;
+        g_imu_present = true;
+        LOG_INFO("IMU (WHO_AM_I 0x%02X) at %d Hz. Calibrating gyro - keep the aircraft still...",
+                 imu.whoAmI(), HIGH_FREQ_RATE_HZ);
+        if (imu.calibrateGyro(GYRO_CAL_SAMPLES, GYRO_CAL_MAX_STD_DPS, GYRO_CAL_RETRIES)) {
+            g_gyro_calibrated = true;
             g_imu_healthy = true;
+            g_imu_last_fresh_ms = millis();
         } else {
-            Serial.println("ERROR: gyro calibration failed - MANUAL only");
+            LOG_ERR("Gyro not calibrated: arming refused until CAL GYRO succeeds");
         }
     }
 
-    if (!mag.begin()) {
-        Serial.println("WARNING: Magnetometer init failed");
-        g_mag_healthy = false;
-    } else {
-        Serial.println("Magnetometer initialized");
-        if (cfg.mag_calibrated) {
-            MagCalibration mag_cal;
-            mag_cal.offset_x = cfg.mag_offset_x;
-            mag_cal.offset_y = cfg.mag_offset_y;
-            mag_cal.offset_z = cfg.mag_offset_z;
-            mag_cal.scale_x = cfg.mag_scale_x;
-            mag_cal.scale_y = cfg.mag_scale_y;
-            mag_cal.scale_z = cfg.mag_scale_z;
-            mag_cal.calibrated = cfg.mag_calibrated;
-            mag.loadCalibration(mag_cal);
+    if (params::getInt(P_AHRS_USE_MAG) == 1) {
+        if (mag.begin()) {
+            g_mag_healthy = true;
+            LOG_INFO("Magnetometer initialized (fused in AHRS)");
+        } else {
+            LOG_WARN("WARNING: Magnetometer init failed");
         }
-        g_mag_healthy = true;
     }
 
     ahrs.reset();
-    Serial.println("AHRS initialized");
 
     flight_control.begin();
-    flight_control.loadFromFlash(flash_manager);  // defaults if flash was empty
-    Serial.println("Flight control initialized");
+    applyParams();
 
     if (baro.begin()) {
         g_baro_healthy = true;
-        Serial.println("BMP280 barometer initialized (altitude zeroed here, re-zeroed at arming)");
+        LOG_INFO("BMP280 barometer initialized (altitude zeroed here, re-zeroed at arming)");
     } else {
-        Serial.println("WARNING: BMP280 init failed - nav modes unavailable");
+        LOG_WARN("WARNING: BMP280 init failed - nav modes unavailable");
     }
 
     if (gps.begin()) {
-        Serial.println("GPS initialized");
+        LOG_INFO("GPS initialized");
     } else {
-        Serial.println("WARNING: GPS init failed");
+        LOG_WARN("WARNING: GPS init failed");
     }
 
     if (!rc_input.begin()) {
-        Serial.println("ERROR: IBUS init failed!");
+        LOG_CRIT("ERROR: IBUS init failed!");
         while (1) {
             blinkLED(3, 200);
             delay(1000);
         }
-    }
-    Serial.println("IBUS RC input initialized");
-
-    if (!telemetry.begin()) {
-        Serial.println("WARNING: Telemetry init failed");
-    } else {
-        Serial.println("Telemetry initialized (v2, 64B)");
     }
 
     shared_data.rc_data = rc_input.getData();  // throttle low + failsafe until real frames
@@ -874,26 +1131,37 @@ void setup() {
     shared_data.control_output = flight_control.getOutput();
     auto_mode.setNavigation(&navigation);
 
-    web_server.begin(&shared_data.attitude, &flight_control, &shared_data.current_mode, control_mutex);
-    web_server.start();
-    Serial.println("Web server started");
+#if OW_WIFI
+    if (params::getInt(P_WIFI_ENABLE) == 1) {
+        web_server.begin(&shared_data.attitude, &flight_control, &shared_data.current_mode, control_mutex, attitude_mutex);
+        web_server.start();
+    }
+#endif
 
-    Serial.println("Creating FreeRTOS tasks...");
+#if OW_LINK_MAVLINK_ONLY
+    const bool mavlink_only = true;
+#else
+    const bool mavlink_only = false;
+#endif
+    mav_link.begin(&serial_port, (uint8_t)params::getInt(P_SYSID_THISMAV), mavlink_only);
+
     // Wi-Fi runs on core 0, so the control loop gets core 1 to itself (above loopTask).
     xTaskCreatePinnedToCore(highFrequencyTask, "HighFreq", 4096, NULL, 5, &high_freq_task_handle, 1);
     xTaskCreatePinnedToCore(mediumFrequencyTask, "MedFreq", 6144, NULL, 3, &med_freq_task_handle, 0);
-    xTaskCreatePinnedToCore(lowFrequencyTask, "LowFreq", 4096, NULL, 1, &low_freq_task_handle, 0);
+    xTaskCreatePinnedToCore(linkTask, "Link", 8192, NULL, 2, &link_task_handle, 0);
 
-    Serial.println("========================================");
-    Serial.println("Flight Controller Ready - DISARMED");
-    Serial.printf("Control loop: %d Hz (core 1), nav: 50 Hz, telemetry: 10 Hz\n", HIGH_FREQ_RATE_HZ);
-    Serial.println("Arm: throttle low + rudder right for 2 s, or CLI ARM");
-    Serial.println("========================================");
+    LOG_INFO("Flight Controller Ready - DISARMED. Control %d Hz (core 1), nav 50 Hz, link %s %d baud",
+             HIGH_FREQ_RATE_HZ, mavlink_only ? "MAVLink" : "text/MAVLink", OW_LINK_BAUD);
+    LOG_INFO("Arm: throttle low + rudder right for 2 s, or ARM (CLI / MAVLink). Type HELP");
 
     blinkLED(5, 50);
 }
 
 void loop() {
+#if OW_WIFI
+    // The 2.4 GHz AP must not run next to the RC receiver in flight: off for good once armed.
+    if (g_armed && web_server.isRunning()) web_server.stop();
     web_server.handleClient();
+#endif
     vTaskDelay(pdMS_TO_TICKS(10));
 }

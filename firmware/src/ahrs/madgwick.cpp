@@ -2,6 +2,14 @@
 #include <math.h>
 #include <string.h>
 
+// 1 within +/-0.15 g of 1 g, fading to 0 at +/-0.5 g.
+static float accelWeight(float a_g) {
+    float e = fabsf(a_g - 1.0f);
+    if (e <= 0.15f) return 1.0f;
+    if (e >= 0.5f) return 0.0f;
+    return 1.0f - (e - 0.15f) / 0.35f;
+}
+
 MadgwickAHRS::MadgwickAHRS(float beta_param) : beta(beta_param),
                                                  q0(1.0f), q1(0.0f), q2(0.0f), q3(0.0f),
                                                  last_update_us(0) {
@@ -133,16 +141,19 @@ void MadgwickAHRS::updateIMU(float gx, float gy, float gz,
     float a_norm2 = ax * ax + ay * ay + az * az;
     if (a_norm2 > 1e-12f) {
         float n = invSqrt(a_norm2);
+        // Gate the gravity correction: while the measured specific force is far from 1 g
+        // (gusts, pull-ups) the accelerometer does not point "down", so trust the gyro.
+        float w = accelWeight(1.0f / n);
         ax *= n; ay *= n; az *= n;
         float s[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         gravityGradient(q0, q1, q2, q3, ax, ay, az, s);
         float s_norm2 = s[0] * s[0] + s[1] * s[1] + s[2] * s[2] + s[3] * s[3];
-        if (s_norm2 > 1e-12f) {
-            float n2 = invSqrt(s_norm2);
-            qDot0 -= beta * s[0] * n2;
-            qDot1 -= beta * s[1] * n2;
-            qDot2 -= beta * s[2] * n2;
-            qDot3 -= beta * s[3] * n2;
+        if (s_norm2 > 1e-12f && w > 0.0f) {
+            float n2 = invSqrt(s_norm2) * beta * w;
+            qDot0 -= s[0] * n2;
+            qDot1 -= s[1] * n2;
+            qDot2 -= s[2] * n2;
+            qDot3 -= s[3] * n2;
         }
     }
 

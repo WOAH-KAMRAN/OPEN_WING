@@ -5,6 +5,8 @@ seed 10
 set gps_rate 5
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
 at 12   arm_gesture
 at 16   throttle 1700 over 1
 at 17.5 launch 11 8

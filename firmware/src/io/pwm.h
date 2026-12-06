@@ -18,6 +18,13 @@ struct ServoConfig {
 
 #define MAX_SERVO_CHANNELS 8
 
+// The ESP32-S3 only has low-speed LEDC channels; the classic ESP32 has both.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define OW_LEDC_MODE LEDC_LOW_SPEED_MODE
+#else
+#define OW_LEDC_MODE LEDC_HIGH_SPEED_MODE
+#endif
+
 class PWMOutput {
 private:
     ledc_mode_t speed_mode;
@@ -28,7 +35,7 @@ private:
     bool config_set[MAX_SERVO_CHANNELS];
     
 public:
-    PWMOutput(ledc_mode_t mode = LEDC_HIGH_SPEED_MODE);
+    PWMOutput(ledc_mode_t mode = OW_LEDC_MODE);
     
     bool begin(uint32_t freq = PWM_FREQ_DEFAULT, ledc_timer_bit_t resolution = (ledc_timer_bit_t)PWM_RESOLUTION_DEFAULT);
     void configureServo(const ServoConfig &config);

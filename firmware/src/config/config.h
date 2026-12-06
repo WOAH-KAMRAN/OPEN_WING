@@ -13,30 +13,21 @@
 #define HIGH_FREQ_PERIOD_MS  (1000 / HIGH_FREQ_RATE_HZ)
 #define MED_FREQ_PERIOD_MS   (1000 / MED_FREQ_RATE_HZ)
 #define LOW_FREQ_PERIOD_MS   (1000 / LOW_FREQ_RATE_HZ)
+#define LINK_PERIOD_MS       10     // MAVLink / console task (100 Hz)
 
-// I2C configuration
-#define I2C_SDA_PIN          21
-#define I2C_SCL_PIN          22
+// Pins: see src/boards/ (selected by the PlatformIO env). Bus settings:
 #define I2C_FREQ             400000
+#define I2C_TIMEOUT_MS       3       // a hung I2C transaction may stall the control loop at most this long
 
-// UART configuration
 #define IBUS_UART_NUM        UART_NUM_1
-#define IBUS_TX_PIN          17
-#define IBUS_RX_PIN          16
 #define IBUS_BAUD_RATE       115200
 
-// The ESP32 has three UARTs: UART0 = USB console, UART2 = GPS (RX 32 / TX 33).
-// IBUS only needs RX, so telemetry (TX only) shares UART1: RX 16 = IBUS, TX 25 = telemetry.
-// Both therefore run at 115200 baud.
-#define TELEMETRY_UART_NUM   UART_NUM_1
-#define TELEMETRY_TX_PIN     25
-#define TELEMETRY_RX_PIN     26     // unused (telemetry is transmit-only)
-#define TELEMETRY_BAUD_RATE  IBUS_BAUD_RATE
+// MAVLink / console link on UART0 (Serial). The flight build moves it to PIN_LINK_TX/RX.
+#ifndef OW_LINK_BAUD
+#define OW_LINK_BAUD         115200
+#endif
 
 // PWM configuration
-#define SERVO_AILERON_PIN    4
-#define SERVO_ELEVATOR_PIN   12
-#define SERVO_THROTTLE_PIN   15
 #define PWM_FREQ             50
 #define PWM_RESOLUTION       16
 #define PWM_MIN_US           1000
@@ -55,7 +46,14 @@ enum FlightMode {
 // Mag failure threshold (consecutive read failures before fallback)
 #define MAG_FAIL_THRESHOLD    3
 
-// WiFi config (for webserver)
+// Sensor health (time based, independent of loop rate)
+#define IMU_STALE_MS          100     // no fresh IMU sample for this long = IMU failed -> MANUAL
+#define IMU_BUS_RECOVER_MS    20      // try I2C bus recovery after this long without a good read
+#define GYRO_CAL_SAMPLES      1000    // 2 s at 500 Hz
+#define GYRO_CAL_MAX_STD_DPS  0.6f    // calibration rejected if the gyro moves more than this (rms)
+#define GYRO_CAL_RETRIES      10
+
+// WiFi config (for webserver, bench build only; switched off when armed)
 #define WEBSERVER_PORT        80
 #define WIFI_AP_SSID          "OpenWing_FC"
 #define WIFI_AP_PASSWORD      "openwing-fc"   // WPA2, min 8 chars - CHANGE THIS

@@ -42,6 +42,7 @@ public:
     bool addWaypoint(double lat, double lon, float alt);
     Waypoint getWaypoint(uint8_t i) const { return waypoints[i < MAX_WAYPOINTS ? i : 0]; }
     void restartMission() { current_waypoint_index = 0; }
+    bool setCurrentIndex(uint8_t i) { if (i >= num_waypoints) return false; current_waypoint_index = i; return true; }
     void clearWaypoints();
     Waypoint getCurrentWaypoint();
     void setWaypointReached();

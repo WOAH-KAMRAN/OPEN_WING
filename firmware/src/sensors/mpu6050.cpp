@@ -1,6 +1,9 @@
 #include "mpu6050.h"
 #include "../config/config.h"
+#include "../system/log.h"
+#include "gyro_cal.h"
 #include <math.h>
+#include <string.h>
 
 // MPU6050 register addresses
 #define MPU6050_ADDR_AD0_LOW     0x68
@@ -25,10 +28,14 @@
 #define GYRO_SCALE_1000DPS 32.8f
 #define GYRO_SCALE_2000DPS 16.4f
 
-MPU6050::MPU6050(uint8_t addr) : device_address(addr), 
+MPU6050::MPU6050(uint8_t addr) : device_address(addr), who_am_i(0),
                                    accel_scale(ACCEL_SCALE_2G),
                                    gyro_scale(GYRO_SCALE_250DPS),
-                                   gyro_bias_x(0), gyro_bias_y(0), gyro_bias_z(0) {
+                                   gyro_bias_x(0), gyro_bias_y(0), gyro_bias_z(0),
+                                   sample_rate_hz(400), gyro_scale_sel(2), accel_scale_sel(2),
+                                   last_fresh(true) {
+    memset(last_raw, 0, sizeof(last_raw));
+    memset(last_gyro_raw, 0, sizeof(last_gyro_raw));
 }
 
 bool MPU6050::writeRegister(uint8_t reg, uint8_t value) {
@@ -67,9 +74,7 @@ bool MPU6050::readRegisters(uint8_t reg, uint8_t *buffer, uint8_t length) {
 }
 
 bool MPU6050::begin() {
-    Wire.begin();
-    
-    // Wake up MPU6050
+    // Wake up MPU6050 (the I2C bus is started by the caller with the board's pins)
     if (!writeRegister(MPU6050_REG_PWR_MGMT_1, 0x00)) {
         return false;
     }
@@ -77,11 +82,21 @@ bool MPU6050::begin() {
     delay(100);
     
     // Verify device ID
-    uint8_t who_am_i;
     if (!readRegister(0x75, who_am_i)) return false;
-    if (who_am_i != 0x68) return false;
-    
+    // 0x68 MPU6050, 0x70 MPU6500, 0x71 MPU9250, 0x73 MPU9255: same accel/gyro register map.
+    if (who_am_i != 0x68 && who_am_i != 0x70 && who_am_i != 0x71 && who_am_i != 0x73) {
+        LOG_ERR("IMU: unexpected WHO_AM_I 0x%02X", who_am_i);
+        return false;
+    }
     return true;
+}
+
+bool MPU6050::wake() {
+    if (!writeRegister(MPU6050_REG_PWR_MGMT_1, 0x00)) return false;
+    if (!writeRegister(MPU6050_REG_CONFIG, 0x03)) return false;
+    uint16_t div = 1000 / sample_rate_hz - 1;
+    if (!writeRegister(MPU6050_REG_SMPLRT_DIV, (uint8_t)(div > 255 ? 255 : div))) return false;
+    return setGyroScale(gyro_scale_sel) && setAccelScale(accel_scale_sel);
 }
 
 bool MPU6050::configure(uint16_t sample_rate) {
@@ -90,6 +105,7 @@ bool MPU6050::configure(uint16_t sample_rate) {
     if (!writeRegister(MPU6050_REG_CONFIG, 0x03)) return false;
 
     if (sample_rate == 0 || sample_rate > 1000) sample_rate = 1000;
+    sample_rate_hz = sample_rate;
     uint16_t div = 1000 / sample_rate - 1;
     if (div > 255) div = 255;
     if (!writeRegister(MPU6050_REG_SMPLRT_DIV, (uint8_t)div)) return false;
@@ -106,7 +122,8 @@ bool MPU6050::configure(uint16_t sample_rate) {
 bool MPU6050::setAccelScale(uint8_t scale) {
     // scale: 0=±2g, 1=±4g, 2=±8g, 3=±16g
     if (!writeRegister(MPU6050_REG_ACCEL_CONFIG, scale << 3)) return false;
-    
+    accel_scale_sel = scale;
+
     switch (scale) {
         case 0: accel_scale = ACCEL_SCALE_2G; break;
         case 1: accel_scale = ACCEL_SCALE_4G; break;
@@ -119,7 +136,8 @@ bool MPU6050::setAccelScale(uint8_t scale) {
 bool MPU6050::setGyroScale(uint8_t scale) {
     // scale: 0=±250dps, 1=±500dps, 2=±1000dps, 3=±2000dps
     if (!writeRegister(MPU6050_REG_GYRO_CONFIG, scale << 3)) return false;
-    
+    gyro_scale_sel = scale;
+
     switch (scale) {
         case 0: gyro_scale = GYRO_SCALE_250DPS; break;
         case 1: gyro_scale = GYRO_SCALE_500DPS; break;
@@ -129,33 +147,34 @@ bool MPU6050::setGyroScale(uint8_t scale) {
     return true;
 }
 
-bool MPU6050::calibrateGyro(uint16_t samples) {
-    int32_t sum_x = 0, sum_y = 0, sum_z = 0;
-    uint16_t good = 0;
-    
-    Serial.println("Calibrating gyro... Keep sensor still!");
-    
-    for (uint16_t i = 0; i < samples; i++) {
-        int16_t ax, ay, az, gx, gy, gz;
-        if (readRaw(ax, ay, az, gx, gy, gz)) {
-            sum_x += gx;
-            sum_y += gy;
-            sum_z += gz;
-            good++;
+bool MPU6050::calibrateGyro(uint16_t samples, float max_std_dps, uint8_t retries) {
+    GyroCalAccumulator acc;
+    float max_std_lsb = max_std_dps * gyro_scale;
+    for (uint8_t attempt = 0; attempt <= retries; attempt++) {
+        acc.reset();
+        for (uint16_t i = 0; i < samples; i++) {
+            int16_t ax, ay, az, gx, gy, gz;
+            if (readRaw(ax, ay, az, gx, gy, gz)) acc.add(gx, gy, gz);
+            delay(2);
         }
-        delay(1);
+        if (acc.count() < samples / 2) {
+            LOG_ERR("Gyro calibration: only %u of %u samples read", (unsigned)acc.count(), samples);
+            continue;
+        }
+        if (!acc.still(max_std_lsb)) {
+            LOG_WARN("Gyro calibration: aircraft moving (%.2f deg/s rms), retrying - keep it still",
+                     acc.maxStd() / gyro_scale);
+            continue;
+        }
+        gyro_bias_x = acc.mean(0);
+        gyro_bias_y = acc.mean(1);
+        gyro_bias_z = acc.mean(2);
+        LOG_INFO("Gyro bias: %.1f %.1f %.1f LSB (noise %.2f deg/s)", gyro_bias_x, gyro_bias_y,
+                 gyro_bias_z, acc.maxStd() / gyro_scale);
+        return true;
     }
-    
-    if (good == 0) {
-        Serial.println("Gyro calibration FAILED: no samples");
-        return false;
-    }
-    gyro_bias_x = (float)sum_x / good;
-    gyro_bias_y = (float)sum_y / good;
-    gyro_bias_z = (float)sum_z / good;
-    
-    Serial.printf("Gyro bias: %.2f, %.2f, %.2f\n", gyro_bias_x, gyro_bias_y, gyro_bias_z);
-    return true;
+    LOG_ERR("Gyro calibration FAILED: never still");
+    return false;
 }
 
 bool MPU6050::readRaw(int16_t &ax, int16_t &ay, int16_t &az,
@@ -165,17 +184,19 @@ bool MPU6050::readRaw(int16_t &ax, int16_t &ay, int16_t &az,
     if (!readRegisters(MPU6050_REG_ACCEL_XOUT_H, buffer, 14)) {
         return false;
     }
+    last_fresh = memcmp(buffer, last_raw, sizeof(buffer)) != 0;
+    memcpy(last_raw, buffer, sizeof(buffer));
     
     ax = (int16_t)((buffer[0] << 8) | buffer[1]);
     ay = (int16_t)((buffer[2] << 8) | buffer[3]);
     az = (int16_t)((buffer[4] << 8) | buffer[5]);
     
-    int16_t temp_raw = (int16_t)((buffer[6] << 8) | buffer[7]);
     
     gx = (int16_t)((buffer[8] << 8) | buffer[9]);
     gy = (int16_t)((buffer[10] << 8) | buffer[11]);
     gz = (int16_t)((buffer[12] << 8) | buffer[13]);
-    
+    last_gyro_raw[0] = gx; last_gyro_raw[1] = gy; last_gyro_raw[2] = gz;
+
     return true;
 }
 

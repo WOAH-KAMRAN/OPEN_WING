@@ -56,6 +56,9 @@ double pwm_frequency_hz(int pin);
 void serial_set_output(std::function<void(const std::string &line)> on_line);
 void serial_input_line(const std::string &line);
 
+// ---- ADC (volts on an MCU pin) ----------------------------------------------
+void adc_set_source(int pin, std::function<double()> volts);
+
 // ---- GPIO --------------------------------------------------------------------
 int gpio_level(int pin);
 

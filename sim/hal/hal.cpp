@@ -73,6 +73,18 @@ size_t HardwareSerial::printf(const char *fmt, ...) {
     return n > 0 ? (size_t)n : 0;
 }
 
+// ---- ADC ---------------------------------------------------------------------------
+static std::map<int, std::function<double()>> g_adc;
+void simhal::adc_set_source(int pin, std::function<double()> volts) { g_adc[pin] = std::move(volts); }
+uint32_t analogReadMilliVolts(int pin) {
+    auto it = g_adc.find(pin);
+    if (it == g_adc.end()) return 0;
+    double v = it->second();
+    if (v < 0) v = 0;
+    if (v > 3.1) v = 3.1;  // ESP32 ADC at 11 dB saturates around 3.1 V
+    return (uint32_t)(v * 1000.0 + 0.5);
+}
+
 // ---- I2C ------------------------------------------------------------------------
 TwoWire Wire;
 static std::map<uint8_t, simhal::I2CDevice *> g_i2c;

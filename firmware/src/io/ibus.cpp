@@ -1,5 +1,6 @@
 #include "ibus.h"
 #include "../config/config.h"
+#include "../config/pins.h"
 
 // IBUS frame: 0x20 0x40, 14 x uint16 LE channels, uint16 LE checksum
 // checksum = 0xFFFF - sum(bytes[0..29])

@@ -1,18 +1,17 @@
-name HAZARD: receiver failsafe set to HOLD
-known_issue With the receiver's failsafe left at "hold last position" it keeps sending normal IBUS frames after the link drops, so the FC cannot detect the loss and keeps flying the last stick command. Configure the RX failsafe so throttle goes below RC_FS_THROTTLE_US (950 us).
-description Same fly-away as scenario 03 but the receiver holds the last stick positions on signal loss. The desired behaviour (RC failsafe -> RTL) cannot happen.
-duration 140
+name Receiver failsafe set to HOLD -> arming refused
+description A receiver left at "hold last position" keeps sending normal IBUS frames when the link drops, so the FC could never detect a link loss in flight (fly-away). The pre-flight check (transmitter switched off once while disarmed) cannot see the loss either, so arming must be refused until the receiver failsafe is fixed. Residual risk: a receiver re-configured to HOLD after a successful check (RC_FS_VERIFIED stays 1) is still undetectable.
+duration 30
 seed 6
 set gps_rate 5
 set rx_failsafe hold
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once (receiver holds)
+at 7    rc_link on
 at 12   arm_gesture
-at 16   throttle 1700 over 1
-at 17.5 launch 11 8
-at 18   pilot heading 60 alt 60
-when dist_home > 300 : roll 1650 ; rc_link off ; mark link lost while turning
+at 18   cli ARM
 
-assert log "RC FAILSAFE"
-assert eventually 40 130 mode == RTL
-assert no_crash
+assert log "Arm refused: RC failsafe not verified" 12 16
+assert log "Arm refused: RC failsafe not verified" 18 19
+assert always 0 end armed == false
+assert always 0 end motor < 0.001

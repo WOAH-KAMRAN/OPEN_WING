@@ -7,6 +7,8 @@ class TwoWire {
 public:
     bool begin(int sda = -1, int scl = -1, uint32_t freq = 0);
     void setClock(uint32_t freq) { (void)freq; }
+    void end() {}
+    void setTimeOut(uint16_t ms) { (void)ms; }
     void beginTransmission(uint8_t addr);
     void beginTransmission(int addr) { beginTransmission((uint8_t)addr); }
     size_t write(uint8_t b);

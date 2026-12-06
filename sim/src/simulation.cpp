@@ -118,7 +118,9 @@ void Simulation::attachHardware() {
     simhal::i2c_attach(0x0D, &mag);
     gps.pin = PIN_GPS_RX;      // module TX -> FC RX
     rx.pin = PIN_IBUS_RX;      // receiver IBUS out -> FC RX
-    simhal::uart_attach_listener(PIN_TELEMETRY_TX, &radio);
+    // Battery sense: 11:1 divider (BATT_V_MULT default) and a 36.6 A/V current sensor.
+    simhal::adc_set_source(PIN_BATT_VOLTAGE, [this] { return ac.bat_voltage / 11.0; });
+    simhal::adc_set_source(PIN_BATT_CURRENT, [this] { return ac.bat_current / 36.6; });
     ac.servo.pin_ail = SERVO_AILERON_PIN;
     ac.servo.pin_ele = SERVO_ELEVATOR_PIN;
     ac.servo.pin_thr = SERVO_THROTTLE_PIN;

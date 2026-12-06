@@ -1,4 +1,5 @@
 name LOITER in strong wind and moderate turbulence
+known_issue Marginal by design: with the 30 deg bank limit an 8 m/s wind stretches the 60 m circle to 150-250 m, so the 200 m bound passes or fails depending on the turbulence seed (baseline firmware: 6/8 seeds pass, this firmware: 6/8). Fix: wind-aware loiter radius or a higher bank limit (Phase 2 tuning in JSBSim).
 description Engage LOITER at 50 m in an 8 m/s wind with moderate turbulence. A 60 m circle needs more than the 30 deg bank limit on the downwind side, so the circle stretches and gusts push it out to ~170 m before it recaptures (slowly: the L1 capture law limits bank while outside). The check is that it stays bounded and altitude is held.
 duration 200
 seed 9
@@ -7,6 +8,8 @@ set wind 8 300
 set turbulence moderate
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
 at 12   arm_gesture
 at 16   throttle 1750 over 1
 at 17.5 launch 12 10

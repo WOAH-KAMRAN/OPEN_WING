@@ -1,4 +1,5 @@
 #include "magnetometer.h"
+#include "../system/log.h"
 #include "../config/config.h"
 #include <math.h>
 
@@ -130,7 +131,7 @@ void Magnetometer::calibrate(uint16_t samples) {
     int16_t min_y = 32767, max_y = -32768;
     int16_t min_z = 32767, max_z = -32768;
     
-    Serial.println("Calibrating magnetometer... Move sensor in figure-8 pattern!");
+    LOG_INFO("Calibrating magnetometer... Move sensor in figure-8 pattern!");
     
     for (uint16_t i = 0; i < samples; i++) {
         int16_t mx, my, mz;
@@ -162,7 +163,7 @@ void Magnetometer::calibrate(uint16_t samples) {
     
     calibration.calibrated = true;
     
-    Serial.printf("Mag calibration: offset(%.1f,%.1f,%.1f) scale(%.3f,%.3f,%.3f)\n",
+    LOG_INFO("Mag calibration: offset(%.1f,%.1f,%.1f) scale(%.3f,%.3f,%.3f)",
                  calibration.offset_x, calibration.offset_y, calibration.offset_z,
                  calibration.scale_x, calibration.scale_y, calibration.scale_z);
 }

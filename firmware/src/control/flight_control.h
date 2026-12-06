@@ -7,7 +7,6 @@
 #include "../ahrs/madgwick.h"
 #include "../sensors/mpu6050.h"
 #include "../io/ibus.h"
-#include "../storage/flash_manager.h"
 
 struct ControlOutput {
     float aileron;
@@ -58,9 +57,6 @@ public:
 
     void setArmed(bool a);
     bool isArmed() const { return armed; }
-
-    void loadFromFlash(FlashManager &flash);
-    void saveToFlash(FlashManager &flash);
 
     void setRollRateGains(float kp, float ki, float kd);
     void setPitchRateGains(float kp, float ki, float kd);
