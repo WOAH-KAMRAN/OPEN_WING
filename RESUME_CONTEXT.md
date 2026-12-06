@@ -345,3 +345,23 @@ Console → SERIAL_CONTROL → firmware CLI `CAL ...` commands).** Dropped: stic
 GCS wizard (may return with the GCS plan). ROS2 (`/mavros/cmd/command`, cmd 241) works anyway since the script
 uses the same standard command. Option 3 is unverified for Generic vehicles → verify early in SITL; if QGC hides the
 console, option 1 alone covers every calibration.
+
+---
+
+## 12. Progress: Phase 0 implemented (2026-12-06)
+
+User approved the architecture ("lets complete the work and get shit done"). Defaults taken for the
+open decisions: MAVLink GENERIC + ArduPlane mode numbers; battery = configurable divider on GPIO34
+(+ optional current on 35, `BATT_MONITOR`); end of RTL = spiral-land on critical battery or after
+`RTL_AUTOLAND` (600 s) over home.
+
+Branch `phase0/flight-safety-fixes` (local commits; **push failed: no GitHub credentials in this
+environment** - user must run `gh auth login` / set up a token or SSH, then `git push -u origin phase0/flight-safety-fixes`).
+
+Done: fixes 1-8, params system, CommandRouter, MAVLink link (+ SERIAL_CONTROL shell), log queue,
+board headers + envs `esp32_flight` / `esp32_bench` / `xiao_s3`, `tools/calibrate.py`, docs
+(`docs/phase0-safety-fixes.md`, `docs/gcs-mavlink-plan.md`). Results: host tests 206/206; sim 11 PASS +
+2 XFAIL (09/12 marginal, seed-dependent, documented); all 3 envs build. Not run on hardware.
+
+Next: bench checklist in `docs/phase0-safety-fixes.md` on the real ESP32; then Phase 1 (topics bus,
+HAL, onboard log), GPS UBX 5 Hz (finding 10), RTL on a TX switch (finding 9), GCS plan.

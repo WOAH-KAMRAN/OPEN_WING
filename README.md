@@ -11,7 +11,8 @@ A modular, real-time flight controller firmware for ESP32 designed for fixed-win
 - **Magnetometer**: QMC5883L or HMC5883L (I2C)
 - **RC Input**: IBUS (UART)
 - **Servo Output**: PWM via ESP32 LEDC
-- **Telemetry**: UART (custom protocol)
+- **Battery**: voltage divider / power module on ADC1
+- **Link**: MAVLink v2 (QGroundControl, MAVROS / ROS 2 on a companion computer)
 
 ## Architecture
 
@@ -19,23 +20,26 @@ The firmware follows a modular architecture with clear separation of concerns:
 
 ```
 firmware/src/
-├── config/          # Configuration and pin definitions
-├── sensors/         # Sensor drivers (MPU6050, Magnetometer)
-├── ahrs/            # Attitude estimation (Madgwick filter)
-├── control/         # Flight control (PID, mode logic)
-├── navigation/      # Navigation functions
-├── storage/         # Flash-backed persistent configuration
-├── io/              # I/O systems (IBUS, PWM, WebServer)
-└── telemetry/       # Telemetry protocol
+├── boards/          # Pin map per board (ESP32 devkit, XIAO ESP32-S3)
+├── config/          # Constants, FlightMode
+├── params/          # Parameters (NVS + MAVLink PARAM_*)
+├── comms/           # CommandRouter, MAVLink link, text CLI
+├── system/          # Log queue, vehicle snapshot interface
+├── sensors/         # MPU6050, BMP280, GPS, compass, battery monitor
+├── ahrs/            # Attitude estimation (Madgwick, IMU-only by default)
+├── control/         # Flight control (PID, mode logic, altitude)
+├── navigation/      # L1, RTL with landing, AUTO, LOITER
+└── io/              # IBUS, PWM, I2C bus recovery, web server (bench build)
 ```
 
 ## FreeRTOS Task Architecture
 
 - **High-frequency task (500 Hz)**: IMU + AHRS + attitude/rate control + servos (Core 1, away from Wi-Fi)
 - **Medium-frequency task (50 Hz)**: RC, arming, mode arbitration, failsafes, GPS, baro, navigation (Core 0)
-- **Low-frequency task (10 Hz)**: Serial CLI + telemetry (Core 0)
+- **Link task (100 Hz)**: MAVLink + text CLI, the only writer of the port (Core 0)
 
-Only the medium task changes modes, arms or triggers failsafes; the CLI posts requests to it.
+Only the medium task changes modes, arms, calibrates or triggers failsafes; the CLI and MAVLink
+(GCS, companion computer) post commands to it through the `CommandRouter`.
 Tasks never hold more than one mutex at a time, and the I2C bus has its own mutex.
 See the comment block at the top of `main.cpp`.
 
@@ -108,30 +112,17 @@ HELP                          Show this help
 
 The RC mode switch is edge-triggered: a CLI-requested mode stays active until the switch is moved.
 
-### Flash Storage
+### Parameters
 
-PID gains, gyro bias, magnetometer calibration, and home position are stored in ESP32 non-volatile memory via the `Preferences` library:
-
-- **`firmware/src/config/pins.h`** — Hardware pin definitions
-- **`firmware/src/config/config.h`** — System configuration and `FlightMode` enum
-- **`firmware/src/storage/flash_manager.h`** — `PersistentConfig` struct and `FlashManager` class
-- **`firmware/src/control/flight_control.cpp`** — `loadFromFlash()` / `saveToFlash()` methods
+PID gains, battery, RTL/landing and arming settings are parameters (`firmware/src/params/params.h`),
+stored in NVS and editable from the CLI (`PARAM SET`), QGroundControl or MAVROS. They are saved
+automatically while disarmed.
 
 ## Pin Configuration
 
-Default pin assignments (configurable in `firmware/src/config/pins.h`):
-
-- **I2C SDA**: GPIO 21
-- **I2C SCL**: GPIO 22
-- **IBUS TX**: unused (IBUS is receive-only; UART1 TX is routed to telemetry)
-- **IBUS RX**: GPIO 16
-- **Telemetry TX**: GPIO 25 (UART1 TX, shared with IBUS RX on GPIO 16; UART2 is the GPS)
-- **Telemetry RX**: unused (telemetry is transmit-only)
-- **Servo Aileron**: GPIO 4
-- **Servo Elevator**: GPIO 12
-- **Servo Throttle**: GPIO 15
-- **Servo Rudder**: GPIO 13
-- **Built-in LED**: GPIO 2 (status indication)
+See `firmware/README.md` (classic ESP32: elevator GPIO27, throttle GPIO18, MAVLink link on
+GPIO25/26, battery sense on GPIO34/35; no servo output on a strapping pin). Board pin maps live in
+`firmware/src/boards/`.
 
 ## RC Channel Mapping
 
@@ -164,7 +155,7 @@ firmware/test_host/run_tests.sh
 simulated receiver, GPS and servos, and a 6-DOF flight model with wind and turbulence.
 13 scenarios cover FBWA, AUTO missions, RC/GPS/IMU failsafes, arming safety and rough
 air. Each run produces an interactive HTML flight report. It can also be flown
-interactively, with live telemetry in the GCS.
+interactively (the old GCS telemetry bridge is idle until the GCS speaks MAVLink).
 
 ```bash
 cd sim && make && ./run_all.sh
@@ -246,40 +237,11 @@ To calibrate the magnetometer:
 4. The calibration values will be printed to serial
 5. Store the values via the Serial CLI `SAVE` command
 
-## Telemetry Protocol
+## Telemetry
 
-Custom binary protocol over UART at 115200 baud (v2, 64-byte fixed packet):
-
-```
-Offset  Size  Field
-─────────────────────────────────
- 0      2     Header (0xAA 0x55)
- 2      1     Version (0x02)
- 3      1     Heartbeat (incremented each packet)
- 4      4     Roll (float, degrees)
- 8      4     Pitch (float, degrees)
-12      4     Yaw (float, degrees)
-16     12     6x RC channels (uint16_t each)
-28      1     Flight mode (uint8_t)
-29      1     Flags (bitmask)
-30      2     Checksum (uint16 LE, sum of bytes 0..29)
-32     32     Reserved (future use: GPS, battery, nav)
-─────────────────────────────────
-Total:  64 bytes
-```
-
-### Flags byte
-
-| Bit | Mask | Meaning       |
-|-----|------|---------------|
-| 0   | 0x01 | Mag healthy   |
-| 1   | 0x02 | Home set      |
-| 2   | 0x04 | GPS fix       |
-| 3   | 0x08 | RC failsafe   |
-| 4   | 0x10 | GPS failsafe  |
-| 5   | 0x20 | Armed         |
-| 6   | 0x40 | IMU healthy   |
-| 7   | —    | Reserved      |
+The legacy 64-byte UART packet was replaced by **MAVLink v2** (see `firmware/README.md`): connect
+QGroundControl over USB (bench build) or through the companion computer. The React GCS in `gcs/`
+still speaks the old packet and is being moved to MAVLink (`docs/gcs-mavlink-plan.md`).
 
 ## Safety Features
 
@@ -330,9 +292,8 @@ The built-in LED (GPIO 2) provides visual feedback:
 
 ### Adding New Telemetry Fields
 
-1. Update `TelemetryPacket` struct in `firmware/src/telemetry/telemetry.h`
-2. Update packet construction in `firmware/src/telemetry/telemetry.cpp`
-3. Update checksum calculation
+Add a message to `firmware/src/comms/mavlink_link.cpp` (a stream entry plus a `send...()` that
+reads from `VehicleSnapshot`), or a field to `VehicleSnapshot` in `firmware/src/system/vehicle.h`.
 
 ## Troubleshooting
 

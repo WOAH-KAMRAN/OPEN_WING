@@ -4,348 +4,186 @@
 </p>
 A modular, real-time flight controller firmware for ESP32 designed for fixed-wing aircraft.
 
+> **Status:** runs in the SITL simulator and host tests; **not yet tested on real hardware.**
+> Follow the bench and ground tests in `docs/phase0-safety-fixes.md` before any flight.
+
 ## Hardware Target
 
-- **MCU**: ESP32 (dual core, FreeRTOS)
-- **IMU**: MPU6050 (I2C)
-- **Magnetometer**: QMC5883L or HMC5883L (I2C)
-- **RC Input**: IBUS (UART)
-- **Servo Output**: PWM via ESP32 LEDC
-- **Telemetry**: UART (custom protocol)
+- **MCU**: classic ESP32 (WROOM-32 devkit), or Seeed XIAO ESP32-S3
+- **IMU**: MPU6050 (also MPU6500/9250/9255 register-compatible clones), I2C
+- **Barometer**: BMP280, I2C
+- **Magnetometer** (optional, off by default): QMC5883L / HMC5883L, I2C
+- **GPS**: NMEA on UART2
+- **RC input**: FlySky IBUS on UART1
+- **Battery**: voltage divider (and optional current sensor) on ADC1
+- **Link**: MAVLink v2 to a ground station or companion computer (Raspberry Pi / Jetson, ROS 2 via MAVROS)
+
+## Build environments
+
+| Env | Board | Link port | Wi-Fi | Use |
+|---|---|---|---|---|
+| `esp32_flight` (default) | ESP32 devkit | MAVLink on GPIO25 (TX) / GPIO26 (RX), 921600 baud | compiled out | flight |
+| `esp32_bench` | ESP32 devkit | USB: text CLI, MAVLink once a GCS connects, 115200 | AP + web page, **off once armed** | bench only, never fly |
+| `xiao_s3` | XIAO ESP32-S3 | native USB: text CLI + MAVLink | compiled out | alternative board |
+
+```bash
+cd firmware
+pio run -e esp32_flight -t upload      # USB flashing works with the companion computer attached
+pio run -e esp32_bench -t upload && pio device monitor -e esp32_bench
+```
+
+The flight build moves UART0 (normally the USB console) to GPIO25/26 at start-up. The ROM
+bootloader still uses GPIO1/3 at reset, so USB flashing is unaffected. Wire the companion
+computer's 3.3 V UART: ESP32 TX 25 -> SBC RX, ESP32 RX 26 <- SBC TX, GND <-> GND (Raspberry Pi
+`/dev/ttyAMA0` with `dtoverlay=disable-bt`, Jetson `/dev/ttyTHS1`). Never connect a 5 V UART.
+
+## Pin map (classic ESP32, `src/boards/board_esp32_devkit.h`)
+
+| GPIO | Function | Note |
+|---|---|---|
+| 4 | Aileron servo | |
+| 27 | Elevator servo | moved from 12 (flash-voltage strap: could stop the board booting) |
+| 18 | Throttle / ESC | moved from 15 (strap pin, toggles at boot: ESC twitch) |
+| 13 | Rudder servo | |
+| 21 / 22 | I2C SDA / SCL | IMU, baro, compass |
+| 16 | IBUS RX (UART1) | |
+| 32 / 33 | GPS RX / TX (UART2) | |
+| 25 / 26 | MAVLink TX / RX (UART0, flight build) | companion computer or telemetry radio |
+| 34 | Battery voltage (ADC1) | divider, ratio in `BATT_V_MULT` (default 11) |
+| 35 | Battery current (ADC1, optional) | `BATT_MONITOR 2`, `BATT_A_PER_V` |
+| 2 | Status LED | |
+
+Free: 5, 14, 17 (idle IBUS TX), 19, 23, 36, 39. GPIO 34/35/36/39 are input-only.
+The XIAO ESP32-S3 map is in `src/boards/board_xiao_esp32s3.h` (all pins used; USB is the link).
 
 ## Architecture
 
-The firmware follows a modular architecture with clear separation of concerns:
-
 ```
-src/
-├── config/          # Configuration and pin definitions
-├── sensors/         # Sensor drivers (MPU6050, Magnetometer)
-├── ahrs/            # Attitude estimation (Madgwick filter)
-├── control/         # Flight control (PID, mode logic)
-├── navigation/      # Navigation functions
-├── storage/         # Flash-backed persistent configuration
-├── io/              # I/O systems (IBUS, PWM, WebServer)
-└── telemetry/       # Telemetry protocol
-```
-
-## FreeRTOS Task Architecture
-
-- **High-frequency task (500 Hz)**: IMU + AHRS + attitude/rate control + servos (Core 1, away from Wi-Fi)
-- **Medium-frequency task (50 Hz)**: RC, arming, mode arbitration, failsafes, GPS, baro, navigation (Core 0)
-- **Low-frequency task (10 Hz)**: Serial CLI + telemetry (Core 0)
-
-Only the medium task changes modes, arms or triggers failsafes; the CLI posts requests to it.
-Tasks never hold more than one mutex at a time, and the I2C bus has its own mutex.
-See the comment block at the top of `main.cpp`.
-
-## Flight Modes
-
-- **MANUAL**: Direct RC passthrough to servos
-- **FBWA** (Fly By Wire A): Stabilized flight with attitude control
-- **STABILIZE**: Attitude stabilization (same as FBWA in current implementation)
-- **RTL**: Fly home at max(current alt, 50 m) along the entry→home line, circle home, then step down to 30 m and keep circling. Never descends below 30 m or cuts throttle — the pilot lands.
-- **AUTO**: Follow waypoints (`WP ADD`) with L1 guidance, holding the line between waypoints. Then RTL.
-- **LOITER**: Circle the point where LOITER was engaged, at the altitude it was engaged.
-
-Altitudes are metres above the arming point (barometer re-zeroed at arming). RTL/AUTO/LOITER
-require IMU, GPS fix and barometer; RTL also requires home. Requests that fail these checks are refused.
-
-### Arming
-
-The motor is disabled until armed. Arm with **throttle low + rudder right for 2 s** (or CLI `ARM`).
-Arming requires an RC link and a healthy IMU, re-zeroes the barometer and sets home to the current
-GPS position when the fix has at least 6 satellites. Disarm with throttle low + rudder left for 2 s
-(refused while GPS ground speed > 3 m/s) or CLI `DISARM`.
-
-### Failsafes
-
-- **RC link loss**: no valid IBUS frame for 300 ms, *or* throttle below 950 µs (set your receiver's
-  failsafe so throttle goes below 950 µs — many FlySky receivers keep sending frames on signal loss).
-  Stabilized modes immediately hold a gentle circle; after 1.5 s, if armed: **RTL** when GPS + home +
-  baro are available, otherwise a gentle circle in FBWA (15° bank, 45% throttle). When the link comes
-  back, the mode switch is re-applied.
-- **GPS loss** (no valid fix for 5 s) in a nav mode → FBWA (gentle circle if RC is also lost).
-- **IMU failure** (100 ms of failed reads) → MANUAL. With RC also lost: surfaces neutral, motor off.
-
-## Control System
-
-### Dual-Loop Control
-
-- **Outer loop**: Angle PID (roll/pitch angle control)
-- **Inner loop**: Rate PID (roll/pitch rate control)
-
-### PID Tuning
-
-Default PID gains are defined in `flight_control.cpp`. These should be tuned for your specific airframe:
-
-```cpp
-// Rate PID gains
-ROLL_RATE_KP  = 0.15
-ROLL_RATE_KI  = 0.0
-ROLL_RATE_KD  = 0.005
-
-// Angle PID gains
-ROLL_ANGLE_KP = 4.5
-ROLL_ANGLE_KI = 0.0
-ROLL_ANGLE_KD = 0.0
+firmware/src/
+├── main.cpp          # tasks, mode arbitration, failsafes, vehicle interface
+├── boards/           # one pin-map header per board
+├── config/           # constants, FlightMode
+├── params/           # parameter table (NVS + MAVLink PARAM_*)
+├── comms/            # CommandRouter, MAVLink link, text CLI
+├── system/           # log queue, vehicle snapshot interface
+├── sensors/          # MPU6050, BMP280, GPS, compass, battery monitor
+├── ahrs/             # Madgwick AHRS, sensor->body frame
+├── control/          # attitude/rate loops, altitude controller
+├── navigation/       # L1, RTL (with landing), AUTO, LOITER
+└── io/               # IBUS, PWM, I2C bus recovery, web server (bench)
+lib/mavlink/          # vendored MAVLink v2 C headers (common dialect)
 ```
 
-### Serial CLI
+### Tasks
 
-```
-SET <AXIS> <KP> <KI> <KD>    Set PID gains (axis required)
-  Axes: ROLL_RATE, PITCH_RATE, ROLL_ANGLE, PITCH_ANGLE
-GET                           Print current PID gains
-SAVE / LOAD / RESET           Save to flash / load from flash / factory defaults (disarmed only)
-ARM / DISARM                  Arm (throttle low, RC + IMU OK) / disarm
-RTL | AUTO | LOITER | FBWA | STABILIZE | MANUAL    Request a mode
-WP ADD <lat> <lon> <alt>      Add waypoint (alt in metres above home)
-WP LIST / WP CLEAR            Waypoint management
-GPS / BARO / STATUS           Sensor and failsafe status
-HELP                          Show this help
-```
+- **High (500 Hz, core 1)**: IMU -> AHRS -> attitude/rate loops -> servos.
+- **Medium (50 Hz, core 0)**: RC, commands, arming, mode arbitration, failsafes, GPS, baro,
+  battery, navigation. Only this task changes modes, arms or runs calibrations.
+- **Link (100 Hz, core 0)**: MAVLink and text console; the only task that writes to the port.
 
-The RC mode switch is edge-triggered: a CLI-requested mode stays active until the switch is moved.
+### One gate for commands
 
-### Flash Storage
+Every command source - text CLI, QGroundControl, MAVROS / ROS 2, `tools/calibrate.py` - posts to
+the `CommandRouter`. The medium task takes commands out and applies the same checks to all of them.
+Arbitration order: failsafes > IMU failure > RC mode switch (edge-triggered) > commands.
 
-PID gains, gyro bias, magnetometer calibration, and home position are stored in ESP32 non-volatile memory via the `Preferences` library:
+## Flight modes
 
-- **`config/pins.h`** — Hardware pin definitions
-- **`config/config.h`** — System configuration and `FlightMode` enum
-- **`storage/flash_manager.h`** — `PersistentConfig` struct and `FlashManager` class
-- **`control/flight_control.cpp`** — `loadFromFlash()` / `saveToFlash()` methods
+- **MANUAL**: direct RC passthrough.
+- **FBWA / STABILIZE**: stabilized flight (angle + rate loops).
+- **RTL**: fly home at max(current alt, `RTL_ALT`), circle home, step down to `RTL_ALT_MIN`.
+  Lands when asked (`LAND`, `MAV_CMD_NAV_LAND`), on critical battery, or after `RTL_AUTOLAND`
+  seconds over home (default 600, 0 = never): spiral down at `LAND_SINK` m/s, below
+  `LAND_FLARE_ALT` motor off, wings level, gentle nose-up glide; disarms 3 s after it stops.
+- **AUTO**: fly the waypoints (CLI `WP ADD` or MAVLink mission upload) with L1 guidance, then RTL.
+- **LOITER**: circle where LOITER was engaged.
 
-## Pin Configuration
+Mode switch (CH6): < 1300 MANUAL, 1300-1500 FBWA, 1500-1700 STABILIZE, > 1700 FBWA.
+RTL / AUTO / LOITER come from the CLI or MAVLink (ArduPlane mode numbers: MANUAL 0,
+STABILIZE 2, FBWA 5, AUTO 10, RTL 11, LOITER 12).
 
-Default pin assignments (configurable in `config/config.h`):
+## Arming and pre-arm checks
 
-- **I2C SDA**: GPIO 21
-- **I2C SCL**: GPIO 22
-- **IBUS TX**: unused (IBUS is receive-only; UART1 TX is routed to telemetry)
-- **IBUS RX**: GPIO 16
-- **Telemetry TX**: GPIO 25 (UART1 TX, shared with IBUS RX on GPIO 16; UART2 is the GPS)
-- **Telemetry RX**: unused (telemetry is transmit-only)
-- **Servo Aileron**: GPIO 4
-- **Servo Elevator**: GPIO 12
-- **Servo Throttle**: GPIO 15
-- **Built-in LED**: GPIO 2 (status indication)
+Throttle low + rudder right for 2 s, or `ARM` (CLI / MAVLink). Refused when:
 
-## Host Tests (no hardware)
+- no RC link, or throttle not low;
+- gyro not calibrated (boot calibration retries until the aircraft is still), IMU unhealthy,
+  or a calibration is running;
+- **receiver failsafe not verified** (`RC_FS_VERIFIED`): switch the transmitter off once while
+  disarmed. The FC must see the link drop (frames stop or throttle < 950 µs). A receiver left at
+  "hold" never shows this, and could never trigger the RC failsafe in flight;
+- battery monitor enabled but no pack detected, or battery low.
 
-`firmware/test_host/run_tests.sh` compiles the navigation, NMEA/IBUS parsers and altitude
-controller for your PC and flies them against a simple kinematic plane model (waypoint capture,
-crosswind tracking, loiter both directions, RTL, a square AUTO mission). Needs only `g++`.
+`ARMING_CHECK 0` skips the receiver and battery checks (bench only).
+Disarm: throttle low + rudder left for 2 s, or `DISARM`. Refused above 3 m/s GPS ground speed
+unless forced (`DISARM FORCE`, MAVLink param2 = 21196).
 
-```bash
-firmware/test_host/run_tests.sh
-```
+## Failsafes
 
-## Building and Flashing
+- **RC link loss** (no IBUS frame for 300 ms or throttle < 950 µs): stabilized modes hold a gentle
+  circle at once; after 1.5 s RTL (needs GPS, home, baro), otherwise FBWA circle (15° bank,
+  45 % throttle). An RTL already in progress (possibly landing) is kept.
+- **IMU failure**: no *fresh* sample for 100 ms, so a dead bus and a sensor returning frozen data
+  are both caught -> MANUAL. The I2C bus is recovered (9 clock pulses + STOP) and the sensor
+  re-woken automatically; it is trusted again after 0.5 s of fresh data.
+- **Battery low** (`BATT_LOW_CELL`, filtered, 10 s): RTL. **Critical** (`BATT_CRT_CELL`, 5 s): RTL
+  and land at home. With RC the pilot can still take over with the mode switch.
+- **GPS loss** (5 s) in a nav mode -> FBWA.
 
-### Requirements
+## Attitude estimate
 
-- PlatformIO
-- ESP32 development board
-- Arduino framework
+Madgwick AHRS, **IMU-only by default** (`AHRS_USE_MAG 0`): an uncalibrated or motor-disturbed
+compass tilts the attitude, and no controller needs magnetic heading (navigation uses GPS course).
+The accelerometer correction is faded out while the measured specific force is far from 1 g
+(gusts, pull-ups). Level trim (`AHRS_TRIM_ROLL/PTCH`) comes from `CAL LEVEL`.
 
-### Build
+## Parameters
 
-```bash
-pio run
-```
-
-### Upload
-
-```bash
-pio run --target upload
-```
-
-### Monitor Serial Output
-
-```bash
-pio device monitor
-```
+All tunables are parameters (`src/params/params.h`): PID gains, battery, RTL/landing, arming,
+system id. Change them with `PARAM SET <name> <value>`, QGroundControl's parameter editor, or
+MAVROS. Changes are saved to flash automatically once the aircraft is disarmed (flash writes stall
+both cores, so never while armed).
 
 ## Calibration
 
-### Gyro Calibration
+| What | How |
+|---|---|
+| Gyro bias | automatic at boot (waits until still); `CAL GYRO` or `tools/calibrate.py gyro` |
+| Level | aircraft in level-flight attitude: `CAL LEVEL` or `tools/calibrate.py level` |
+| Battery voltage | measure the pack with a multimeter: `CAL BATT 12.47` or `tools/calibrate.py batt 12.47` |
+| Receiver failsafe | switch the transmitter off once while disarmed |
+| Baro | zeroed at arming |
 
-Gyro bias calibration is performed automatically at startup. Keep the sensor still during initialization. Bias values are stored in flash after calibration but recalibrated every boot (bias drifts with temperature).
+`tools/calibrate.py` uses standard `MAV_CMD_PREFLIGHT_CALIBRATION`, so ROS 2
+(`/mavros/cmd/command`, command 241) and QGroundControl's MAVLink Console (`CAL ...`) work too.
 
-### Magnetometer Calibration
-
-To calibrate the magnetometer:
-
-1. Uncomment the calibration code in `main.cpp`
-2. Flash the firmware
-3. Move the sensor in a figure-8 pattern
-4. The calibration values will be printed to serial
-5. Store the values via the Serial CLI `SAVE` command
-
-## Telemetry Protocol
-
-Custom binary protocol over UART at 115200 baud (v2, 64-byte fixed packet):
+## CLI (USB on the bench build, or QGroundControl -> Analyze -> MAVLink Console)
 
 ```
-Offset  Size  Field
-─────────────────────────────────
- 0      2     Header (0xAA 0x55)
- 2      1     Version (0x02)
- 3      1     Heartbeat (incremented each packet)
- 4      4     Roll (float, degrees)
- 8      4     Pitch (float, degrees)
-12      4     Yaw (float, degrees)
-16     12     6x RC channels (uint16_t each)
-28      1     Flight mode (uint8_t)
-29      1     Flags (bitmask)
-30      2     Checksum (uint16 LE, sum of bytes 0..29)
-32     32     Reserved (future use: GPS, battery, nav)
-─────────────────────────────────
-Total:  64 bytes
+ARM / DISARM [FORCE]          MANUAL FBWA STABILIZE RTL AUTO LOITER     LAND
+PARAM LIST | GET <n> | SET <n> <v>          SAVE / LOAD / RESET
+SET <AXIS> <KP> <KI> <KD> / GET             PID shortcut (ROLL_RATE..PITCH_ANGLE)
+CAL GYRO | CAL LEVEL | CAL BATT <volts>
+WP ADD <lat> <lon> <alt> | WP LIST | WP CLEAR
+STATUS / GPS / BARO / BATT                  HELP
 ```
 
-### Flags byte
+## MAVLink
 
-| Bit | Mask | Meaning       |
-|-----|------|---------------|
-| 0   | 0x01 | Mag healthy   |
-| 1   | 0x02 | Home set      |
-| 2   | 0x04 | GPS fix       |
-| 3   | 0x08 | RC failsafe   |
-| 4   | 0x10 | GPS failsafe  |
-| 5   | 0x20 | Armed         |
-| 6   | 0x40 | IMU healthy   |
-| 7   | —    | Reserved      |
+Identity: `MAV_AUTOPILOT_GENERIC`, `MAV_TYPE_FIXED_WING`, ArduPlane mode numbers. Sent:
+HEARTBEAT, SYS_STATUS, ATTITUDE (20 Hz), GLOBAL_POSITION_INT, GPS_RAW_INT, VFR_HUD,
+HOME_POSITION, BATTERY_STATUS, RC_CHANNELS, SERVO_OUTPUT_RAW, MISSION_CURRENT, STATUSTEXT,
+AUTOPILOT_VERSION. Handled: PARAM_*, MISSION_* (waypoints, relative altitude),
+SET_MODE, COMMAND_LONG/INT (arm/disarm, set mode, RTL, land, calibration, storage, reboot,
+request message, set message interval), SERIAL_CONTROL (shell).
 
-## RC Channel Mapping
+Connect QGroundControl: bench USB -> Comm Links -> Serial, 115200 (CP210x/CH340 are not
+auto-connected). Through a companion computer: `mavlink-router` or MAVROS `gcs_url` forwarding UDP.
+QGroundControl shows the vehicle as "Generic": no setup pages, modes shown as numbers.
 
-- **CH1**: Aileron
-- **CH2**: Elevator
-- **CH3**: Throttle
-- **CH4**: Rudder
-- **CH5**: Aux
-- **CH6**: Mode selection
+## Tests
 
-### Mode Selection
-
-- **< 1300**: MANUAL
-- **1300-1700**: FBWA
-- **> 1700**: STABILIZE
-
-## Safety Features
-
-- **Arming**: motor output is zero until armed (see Arming)
-- **RC / GPS / IMU failsafes**: see Failsafes
-- **Output limiting**: Prevents servo saturation
-- **Anti-windup**: Integral term management in PID controllers
-- **Mutex protection**: Thread-safe data sharing between tasks
-- **Magnetometer failure fallback**: After 3 consecutive read failures, AHRS falls back to IMU-only mode (`updateIMU()`); background retry attempts re-init every ~1s
-
-## Onboard Ground Control Station (Web UI)
-
-The firmware includes a lightweight web server that runs directly on the ESP32, providing a real-time flight dashboard accessible from any phone or laptop browser — no app installation needed.
-
-### Connecting
-
-1. Power on the flight controller
-2. Connect your phone or laptop to the **OpenWing_FC** WiFi network (WPA2 password `WIFI_AP_PASSWORD` in `config.h` — change it)
-3. Open a browser and navigate to **http://192.168.4.1**
-4. The dashboard displays:
-   - **Attitude**: Roll, Pitch, Yaw in real-time (updated every 300ms)
-   - **Flight Mode**: Current operating mode
-   - **PID Values**: Gains for all four controllers (Roll Rate, Pitch Rate, Roll Angle, Pitch Angle)
-
-The web server is always active at boot and runs on the background idle task, with minimal impact on flight performance.
-
-### Technical Details
-
-- The web server reads flight data directly from shared memory (mutex-protected)
-- Serves a minimal (~3KB) HTML page with dark theme, no external dependencies
-- Data endpoint: `GET /data` returns JSON with attitude, PID values, and flight mode
-- The ESP32 operates as a WiFi Access Point — no router needed
-
-## LED Status Indicators
-
-The built-in LED (GPIO 2, shared with `SERVO_ELEVATOR_PIN` in earlier revisions — now moved to GPIO 12) provides visual feedback during initialization and operation:
-
-### Initialization Sequence
-
-- **3 blinks (100ms)**: Firmware initialization started
-- **5 blinks (200ms)**: MPU6050 initialization failed (error state)
-- **3 blinks (200ms)**: IBUS RC initialization failed (error state)
-- **5 blinks (50ms)**: Flight controller ready for operation
-
-### Error States
-
-- **5 blinks (200ms) repeating**: MPU6050 sensor not detected
-- **3 blinks (200ms) repeating**: IBUS RC receiver not detected
-
-### Normal Operation
-
-- **LED off**: Normal operation (no continuous indication)
-- **Future**: Consider adding heartbeat blink or mode-specific patterns
-
-## Key Design Decisions
-
-1. **Modular Architecture**: Clear separation of concerns for maintainability
-2. **Deterministic Timing**: Fixed-frequency loops with `vTaskDelayUntil`
-3. **Core Assignment**: High-frequency tasks on core 0, others on core 1
-4. **Quaternion-based AHRS**: Madgwick filter for robust attitude estimation
-5. **Dual-loop Control**: Inner rate loop for stability, outer angle loop for attitude
-
-## Extending the Firmware
-
-### Adding New Flight Modes
-
-1. Add mode to `FlightMode` enum in `config.h`
-2. Implement mode logic in `flight_control.cpp`
-3. Add mode selection logic in `main.cpp`
-
-### Adding New Sensors
-
-1. Create driver in `sensors/` directory
-2. Integrate sensor reading in high-frequency task
-3. Update AHRS filter if needed
-
-### Adding New Telemetry Fields
-
-1. Update `TelemetryPacket` struct in `telemetry.h`
-2. Update packet construction in `telemetry.cpp`
-3. Update checksum calculation
-
-## Troubleshooting
-
-### MPU6050 Not Detected
-
-- Check I2C wiring (SDA/SCL)
-- Verify I2C address (0x68 or 0x69)
-- Check pull-up resistors on I2C bus
-
-### Magnetometer Not Detected
-
-- Try both QMC5883L (0x0D) and HMC5883L (0x1E) addresses
-- Check I2C wiring
-- Verify sensor is powered
-
-### Servos Not Responding
-
-- Check PWM pin assignments
-- Verify servo power supply
-- Check servo signal connections
-
-### RC Signal Lost
-
-- Verify IBUS receiver connection
-- Check baud rate (115200)
-- Verify RC transmitter is bound
-- `STATUS` on the CLI shows `rc_lost`; frames with a bad checksum are dropped
-
-## License
-
-This firmware is provided as-is for educational and hobby use. Use at your own risk.
-
-## Contributing
-
-Contributions are welcome! Please ensure code follows the existing style and includes appropriate documentation.
+```bash
+firmware/test_host/run_tests.sh     # host unit tests (206 checks)
+sim/run_all.sh                      # SITL scenarios
+```
