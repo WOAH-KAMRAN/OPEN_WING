@@ -1,0 +1,19 @@
+name RC link lost with no GPS -> failsafe circle
+description The GPS never gets a fix, so home is not set and RTL is impossible. When the RC link drops the FC must fall back to FBWA with the failsafe override: a gentle ~15 deg banked circle at FS_THROTTLE, ignoring the sticks.
+duration 160
+seed 4
+set gps_fix_time 100000
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 12   arm_gesture
+at 16   throttle 1700 over 1
+at 17.5 launch 11 8
+at 18   pilot heading 0 alt 60
+at 45   rc_link off ; mark transmitter link lost
+
+assert log "ARMED (home NOT set"
+assert log "Failsafe: RTL unavailable, circling in FBWA"
+assert eventually 46 50 mode == FBWA and fs_override == 1
+assert always 60 end roll > 5 and roll < 30
+assert always 60 end alt > 15
+assert no_crash

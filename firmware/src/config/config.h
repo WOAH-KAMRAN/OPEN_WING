@@ -6,7 +6,7 @@
 #include <freertos/task.h>
 
 // System frequencies
-#define HIGH_FREQ_RATE_HZ    400    // IMU + AHRS + control loop
+#define HIGH_FREQ_RATE_HZ    500    // IMU + AHRS + control loop (must divide 1000 evenly: tick = 1 ms)
 #define MED_FREQ_RATE_HZ     50     // Navigation + RC processing
 #define LOW_FREQ_RATE_HZ     10     // Telemetry
 
@@ -25,10 +25,13 @@
 #define IBUS_RX_PIN          16
 #define IBUS_BAUD_RATE       115200
 
-#define TELEMETRY_UART_NUM   UART_NUM_2
+// The ESP32 has three UARTs: UART0 = USB console, UART2 = GPS (RX 32 / TX 33).
+// IBUS only needs RX, so telemetry (TX only) shares UART1: RX 16 = IBUS, TX 25 = telemetry.
+// Both therefore run at 115200 baud.
+#define TELEMETRY_UART_NUM   UART_NUM_1
 #define TELEMETRY_TX_PIN     25
-#define TELEMETRY_RX_PIN     26
-#define TELEMETRY_BAUD_RATE  115200
+#define TELEMETRY_RX_PIN     26     // unused (telemetry is transmit-only)
+#define TELEMETRY_BAUD_RATE  IBUS_BAUD_RATE
 
 // PWM configuration
 #define SERVO_AILERON_PIN    4
@@ -55,8 +58,78 @@ enum FlightMode {
 // WiFi config (for webserver)
 #define WEBSERVER_PORT        80
 #define WIFI_AP_SSID          "OpenWing_FC"
-#define WIFI_AP_PASSWORD      ""
+#define WIFI_AP_PASSWORD      "openwing-fc"   // WPA2, min 8 chars - CHANGE THIS
 #define WIFI_AP_CHANNEL       1
+
+// RC link / failsafe
+#define IBUS_SIGNAL_TIMEOUT_MS      300     // no valid IBUS frame for this long = link lost
+#define RC_FS_THROTTLE_US           950     // throttle below this = receiver failsafe (set RX failsafe throttle below it)
+#define RC_VALID_MIN_US             800
+#define RC_VALID_MAX_US             2200
+#define RC_FAILSAFE_TIMEOUT_MS      1500    // link lost this long before failsafe action
+#define GPS_FAILSAFE_TIMEOUT_MS     5000    // no valid fix this long before nav modes fall back
+#define GPS_HOME_MIN_SATS           6       // sats required before home is set
+#define DEAD_RECKONING_TIMEOUT_MS   30000
+
+// Failsafe fallback when RTL is impossible (no GPS/home): gentle circle, not straight-and-level
+#define FS_ROLL_RAD                 0.26f   // ~15 deg right bank
+#define FS_PITCH_RAD                0.03f
+#define FS_THROTTLE                 0.45f
+
+// Arming (rudder stick: throttle low + rudder right held)
+#define ARM_THROTTLE_MAX_US         1100
+#define ARM_RUDDER_ARM_US           1900
+#define ARM_RUDDER_DISARM_US        1100
+#define ARM_HOLD_MS                 2000
+#define DISARM_MAX_GROUNDSPEED_MS   3.0f    // rudder-disarm only refused above this GPS speed
+
+// Throttle slew (fraction of full range per second, applied to increases in stabilized/nav modes)
+#define THROTTLE_SLEW_RATE          1.25f   // 0 -> 100% in 0.8 s
+
+// Stall prevention: bank limit shrinks as pitch rises from threshold to max
+#define STALL_PITCH_THRESHOLD_DEG   10.0f
+#define STALL_MAX_PITCH_DEG         30.0f
+
+// Navigation (L1)
+#define L1_PERIOD_DEFAULT           17.0f
+#define L1_DAMPING_DEFAULT          0.75f
+#define L1_XTRACK_I_DEFAULT         0.02f
+#define NAV_REACHED_RADIUS_M        30.0f
+#define NAV_MAX_ROLL_RAD            0.5236f // 30 deg
+#define LOITER_RADIUS_M             60.0f
+#define LOITER_DIRECTION            1       // 1 = clockwise, -1 = counter-clockwise
+
+// RTL (altitudes are metres above home / arming point)
+#define RTL_ALT_MIN_M               30.0f   // final loiter altitude, never descends below this
+#define RTL_ALT_DEFAULT_M           50.0f   // return altitude (or current alt if higher)
+#define RTL_LOITER_TIME_MS          10000   // loiter at return alt before descending to RTL_ALT_MIN_M
+#define RTL_LOITER_RADIUS_M         LOITER_RADIUS_M
+
+// Altitude controller used by nav modes (no airspeed sensor)
+#define NAV_CRUISE_SPEED_MS         15.0f
+#define NAV_CRUISE_THROTTLE         0.50f
+#define NAV_THR_MIN                 0.25f
+#define NAV_THR_MAX                 0.90f
+#define NAV_PITCH_MAX_RAD           0.26f   // +15 deg
+#define NAV_PITCH_MIN_RAD           -0.17f  // -10 deg
+#define ALT_HOLD_KP                 0.20f   // (m/s climb) per m of altitude error
+#define ALT_VS_KP                   0.05f   // rad pitch per m/s climb-rate error
+#define ALT_VS_KI                   0.02f
+#define ALT_THR_PER_MS              0.06f   // throttle feed-forward per m/s demanded climb
+#define ALT_HOLD_MAX_CLIMB_MS       4.0f
+#define ALT_HOLD_MAX_DESCENT_MS     3.0f
+
+// TECS parameters (TECS is currently not wired in; nav modes use AltitudeController)
+#define TECS_TIME_CONST             5.0f
+#define TECS_THR_DAMP               0.5f
+#define TECS_PTCH_DAMP              0.3f
+#define TECS_CLIMB_MAX_MS           5.0f
+#define TECS_SINK_MAX_MS            3.0f
+#define TECS_CRUISE_SPEED_MS        NAV_CRUISE_SPEED_MS
+#define TECS_INTEG_GAIN             0.3f
+
+// BMP280 I2C address
+#define BMP280_I2C_ADDR             0x76
 
 // Control parameters
 struct ControlConfig {

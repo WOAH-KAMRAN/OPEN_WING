@@ -31,18 +31,42 @@ firmware/src/
 
 ## FreeRTOS Task Architecture
 
-- **High-frequency task (400 Hz)**: IMU + AHRS + control loop (Core 0)
-- **Medium-frequency task (50 Hz)**: Navigation + RC processing (Core 1)
-- **Low-frequency task (10 Hz)**: Telemetry (Core 1)
+- **High-frequency task (500 Hz)**: IMU + AHRS + attitude/rate control + servos (Core 1, away from Wi-Fi)
+- **Medium-frequency task (50 Hz)**: RC, arming, mode arbitration, failsafes, GPS, baro, navigation (Core 0)
+- **Low-frequency task (10 Hz)**: Serial CLI + telemetry (Core 0)
+
+Only the medium task changes modes, arms or triggers failsafes; the CLI posts requests to it.
+Tasks never hold more than one mutex at a time, and the I2C bus has its own mutex.
+See the comment block at the top of `main.cpp`.
 
 ## Flight Modes
 
 - **MANUAL**: Direct RC passthrough to servos
 - **FBWA** (Fly By Wire A): Stabilized flight with attitude control
 - **STABILIZE**: Attitude stabilization (same as FBWA in current implementation)
-- **RTL**: Return to Launch (stub)
-- **AUTO**: Autonomous waypoint following (stub)
-- **LOITER**: Hold position (stub)
+- **RTL**: Fly home at max(current alt, 50 m) along the entry→home line, circle home, then step down to 30 m and keep circling. Never descends below 30 m or cuts throttle — the pilot lands.
+- **AUTO**: Follow waypoints (`WP ADD`) with L1 guidance, holding the line between waypoints. Then RTL.
+- **LOITER**: Circle the point where LOITER was engaged, at the altitude it was engaged.
+
+Altitudes are metres above the arming point (barometer re-zeroed at arming). RTL/AUTO/LOITER
+require IMU, GPS fix and barometer; RTL also requires home. Requests that fail these checks are refused.
+
+### Arming
+
+The motor is disabled until armed. Arm with **throttle low + rudder right for 2 s** (or CLI `ARM`).
+Arming requires an RC link and a healthy IMU, re-zeroes the barometer and sets home to the current
+GPS position when the fix has at least 6 satellites. Disarm with throttle low + rudder left for 2 s
+(refused while GPS ground speed > 3 m/s) or CLI `DISARM`.
+
+### Failsafes
+
+- **RC link loss**: no valid IBUS frame for 300 ms, *or* throttle below 950 µs (set your receiver's
+  failsafe so throttle goes below 950 µs — many FlySky receivers keep sending frames on signal loss).
+  Stabilized modes immediately hold a gentle circle; after 1.5 s, if armed: **RTL** when GPS + home +
+  baro are available, otherwise a gentle circle in FBWA (15° bank, 45% throttle). When the link comes
+  back, the mode switch is re-applied.
+- **GPS loss** (no valid fix for 5 s) in a nav mode → FBWA (gentle circle if RC is also lost).
+- **IMU failure** (100 ms of failed reads) → MANUAL. With RC also lost: surfaces neutral, motor off.
 
 ## Control System
 
@@ -67,20 +91,22 @@ ROLL_ANGLE_KI = 0.0
 ROLL_ANGLE_KD = 0.0
 ```
 
-### Dynamic PID via Serial CLI
-
-PID gains can be adjusted at runtime through the Serial CLI (no flight mode restriction):
+### Serial CLI
 
 ```
-SET <AXIS> <KP> <KI> <KD>    Set PID gains for axis
+SET <AXIS> <KP> <KI> <KD>    Set PID gains (axis required)
   Axes: ROLL_RATE, PITCH_RATE, ROLL_ANGLE, PITCH_ANGLE
-  (Omit axis name to set ALL four axes)
 GET                           Print current PID gains
-SAVE                          Save gains to flash (persistent across reboots)
-LOAD                          Load gains from flash
-RESET                         Reset to firmware defaults
+SAVE / LOAD / RESET           Save to flash / load from flash / factory defaults (disarmed only)
+ARM / DISARM                  Arm (throttle low, RC + IMU OK) / disarm
+RTL | AUTO | LOITER | FBWA | STABILIZE | MANUAL    Request a mode
+WP ADD <lat> <lon> <alt>      Add waypoint (alt in metres above home)
+WP LIST / WP CLEAR            Waypoint management
+GPS / BARO / STATUS           Sensor and failsafe status
 HELP                          Show this help
 ```
+
+The RC mode switch is edge-triggered: a CLI-requested mode stays active until the switch is moved.
 
 ### Flash Storage
 
@@ -97,10 +123,10 @@ Default pin assignments (configurable in `firmware/src/config/pins.h`):
 
 - **I2C SDA**: GPIO 21
 - **I2C SCL**: GPIO 22
-- **IBUS TX**: GPIO 17
+- **IBUS TX**: unused (IBUS is receive-only; UART1 TX is routed to telemetry)
 - **IBUS RX**: GPIO 16
-- **Telemetry TX**: GPIO 25
-- **Telemetry RX**: GPIO 26
+- **Telemetry TX**: GPIO 25 (UART1 TX, shared with IBUS RX on GPIO 16; UART2 is the GPS)
+- **Telemetry RX**: unused (telemetry is transmit-only)
 - **Servo Aileron**: GPIO 4
 - **Servo Elevator**: GPIO 12
 - **Servo Throttle**: GPIO 15
@@ -121,6 +147,31 @@ Default pin assignments (configurable in `firmware/src/config/pins.h`):
 - **< 1300**: MANUAL
 - **1300–1700**: FBWA
 - **> 1700**: STABILIZE
+
+## Host Tests (no hardware)
+
+`firmware/test_host/run_tests.sh` compiles the navigation, NMEA/IBUS parsers and altitude
+controller for your PC and flies them against a simple kinematic plane model (waypoint capture,
+crosswind tracking, loiter both directions, RTL, a square AUTO mission). Needs only `g++`.
+
+```bash
+firmware/test_host/run_tests.sh
+```
+
+## Simulator (SITL)
+
+`sim/` runs the unmodified firmware on your PC against register-level sensor models, a
+simulated receiver, GPS and servos, and a 6-DOF flight model with wind and turbulence.
+13 scenarios cover FBWA, AUTO missions, RC/GPS/IMU failsafes, arming safety and rough
+air. Each run produces an interactive HTML flight report. It can also be flown
+interactively, with live telemetry in the GCS.
+
+```bash
+cd sim && make && ./run_all.sh
+./build/openwing_sim -i --ws 8080      # fly it; GCS -> "Simulator"
+```
+
+See [sim/README.md](sim/README.md).
 
 ## Building and Flashing
 
@@ -160,7 +211,7 @@ There are two ways to interact with the flight controller:
 The ESP32 runs a lightweight web server that provides a real-time flight dashboard — no app installation needed.
 
 1. Power on the flight controller
-2. Connect to the **OpenWing_FC** WiFi network (no password)
+2. Connect to the **OpenWing_FC** WiFi network (WPA2 password `WIFI_AP_PASSWORD` in `config.h` — change it)
 3. Open a browser and navigate to **http://192.168.4.1**
 4. View attitude, flight mode, and PID values in real-time
 
@@ -211,7 +262,7 @@ Offset  Size  Field
 16     12     6x RC channels (uint16_t each)
 28      1     Flight mode (uint8_t)
 29      1     Flags (bitmask)
-30      2     Checksum (16-bit sum, excludes reserved + checksum)
+30      2     Checksum (uint16 LE, sum of bytes 0..29)
 32     32     Reserved (future use: GPS, battery, nav)
 ─────────────────────────────────
 Total:  64 bytes
@@ -224,11 +275,16 @@ Total:  64 bytes
 | 0   | 0x01 | Mag healthy   |
 | 1   | 0x02 | Home set      |
 | 2   | 0x04 | GPS fix       |
-| 3-7 | —    | Reserved      |
+| 3   | 0x08 | RC failsafe   |
+| 4   | 0x10 | GPS failsafe  |
+| 5   | 0x20 | Armed         |
+| 6   | 0x40 | IMU healthy   |
+| 7   | —    | Reserved      |
 
 ## Safety Features
 
-- **Failsafe detection**: Detects loss of RC signal
+- **Arming**: motor output is zero until armed (see Arming)
+- **RC / GPS / IMU failsafes**: see Failsafes
 - **Output limiting**: Prevents servo saturation
 - **Anti-windup**: Integral term management in PID controllers
 - **Mutex protection**: Thread-safe data sharing between tasks
@@ -303,6 +359,7 @@ The built-in LED (GPIO 2) provides visual feedback:
 - Verify IBUS receiver connection
 - Check baud rate (115200)
 - Verify RC transmitter is bound
+- `STATUS` on the CLI shows `rc_lost`; frames with a bad checksum are dropped
 
 ## Project Structure
 

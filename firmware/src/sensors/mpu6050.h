@@ -26,12 +26,12 @@ public:
     
     bool begin();
     bool configure(uint16_t sample_rate = 400);
-    void calibrateGyro(uint16_t samples = 1000);
+    bool calibrateGyro(uint16_t samples = 1000);
     bool readRaw(int16_t &ax, int16_t &ay, int16_t &az,
                  int16_t &gx, int16_t &gy, int16_t &gz);
     bool readScaled(MPU6050Data &data);
-    void setAccelScale(uint8_t scale);
-    void setGyroScale(uint8_t scale);
+    bool setAccelScale(uint8_t scale);
+    bool setGyroScale(uint8_t scale);
     float getGyroBiasX() const { return gyro_bias_x; }
     float getGyroBiasY() const { return gyro_bias_y; }
     float getGyroBiasZ() const { return gyro_bias_z; }

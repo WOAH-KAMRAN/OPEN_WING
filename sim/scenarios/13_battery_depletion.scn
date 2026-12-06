@@ -1,0 +1,18 @@
+name HAZARD: battery runs flat during LOITER
+known_issue The firmware does not measure battery voltage, so there is no low-battery warning or RTL. Add a voltage divider on an ADC pin, report it in telemetry and trigger RTL below a configurable cell voltage.
+description Launch with an almost empty 2200 mAh pack (1850 mAh used) and LOITER. Desired behaviour: RTL / warning before the pack is exhausted. Actual: thrust fades until the aircraft cannot hold altitude.
+duration 420
+seed 13
+set gps_rate 5
+set battery_used 1850
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 12   arm_gesture
+at 16   throttle 1750 over 1
+at 17.5 launch 11 8
+at 18   pitch 1650
+when alt > 50 : cli LOITER ; pitch 1500
+
+assert eventually 20 400 mode == RTL
+assert always 60 end alt > 20
+assert no_crash

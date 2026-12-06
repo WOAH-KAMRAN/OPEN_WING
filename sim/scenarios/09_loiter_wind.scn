@@ -1,0 +1,20 @@
+name LOITER in strong wind and moderate turbulence
+description Engage LOITER at 50 m in an 8 m/s wind with moderate turbulence. A 60 m circle needs more than the 30 deg bank limit on the downwind side, so the circle stretches and gusts push it out to ~170 m before it recaptures (slowly: the L1 capture law limits bank while outside). The check is that it stays bounded and altitude is held.
+duration 200
+seed 9
+set gps_rate 5
+set wind 8 300
+set turbulence moderate
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 12   arm_gesture
+at 16   throttle 1750 over 1
+at 17.5 launch 12 10
+at 18   pitch 1650
+when alt > 50 : cli LOITER ; pitch 1500 ; mark loiter engaged
+
+assert log "Mode -> LOITER (CLI)"
+assert always 80 end circle_dist > 20 and circle_dist < 200
+assert always 80 end alt > 30 and alt < 80
+assert always 40 end roll > -45 and roll < 45
+assert no_crash

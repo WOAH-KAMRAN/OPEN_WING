@@ -52,13 +52,14 @@ void PWMOutput::configureServo(const ServoConfig &config) {
 }
 
 void PWMOutput::writeMicroseconds(ledc_channel_t channel, uint32_t us) {
-    uint32_t duty = (us * freq_hz * ((1 << timer_resolution) - 1)) / 1000000;
-    
-    if (duty > ((1 << timer_resolution) - 1)) {
-        duty = (1 << timer_resolution) - 1;
+    // 64-bit intermediate: us * freq * 65535 overflows uint32 above ~1310 us at 50 Hz / 16-bit
+    const uint32_t max_duty = (1UL << timer_resolution) - 1;
+    uint64_t duty = ((uint64_t)us * freq_hz * max_duty) / 1000000ULL;
+    if (duty > max_duty) {
+        duty = max_duty;
     }
     
-    ledc_set_duty(speed_mode, channel, duty);
+    ledc_set_duty(speed_mode, channel, (uint32_t)duty);
     ledc_update_duty(speed_mode, channel);
 }
 

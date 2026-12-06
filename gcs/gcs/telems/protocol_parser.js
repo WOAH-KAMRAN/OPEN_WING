@@ -7,7 +7,20 @@ const CRC16_INIT = 0xFFFF;
 
 const FIRMWARE_HEADER_0 = 0xAA;
 const FIRMWARE_HEADER_1 = 0x55;
-const FIRMWARE_PACKET_SIZE = 29;
+// Must match TelemetryPacket in firmware/src/telemetry/telemetry.h (little-endian, 64 bytes):
+//  0 AA 55 | 2 version | 3 heartbeat | 4 roll f32 | 8 pitch f32 | 12 yaw f32 (deg)
+// 16 rc[6] u16 | 28 mode | 29 flags | 30 checksum u16 = sum(bytes 0..29) | 32 reserved[32]
+const FIRMWARE_PACKET_SIZE = 64;
+const FIRMWARE_CHECKSUM_OFFSET = 30;
+export const FirmwareFlags = {
+  MAG_HEALTHY: 0x01,
+  HOME_SET: 0x02,
+  GPS_FIX: 0x04,
+  RC_FAILSAFE: 0x08,
+  GPS_FAILSAFE: 0x10,
+  ARMED: 0x20,
+  IMU_HEALTHY: 0x40
+};
 
 class ProtocolParser {
   constructor(protocol = 'new') {
@@ -73,9 +86,8 @@ class ProtocolParser {
       }
 
       const packetData = this.buffer.subarray(0, FIRMWARE_PACKET_SIZE);
-      const checksumData = packetData.subarray(0, FIRMWARE_PACKET_SIZE - 2);
-      const checksumCalc = this.calculateFirmwareChecksum(checksumData);
-      const checksumRecv = (packetData[FIRMWARE_PACKET_SIZE - 2] << 8) | packetData[FIRMWARE_PACKET_SIZE - 1];
+      const checksumCalc = this.calculateFirmwareChecksum(packetData.subarray(0, FIRMWARE_CHECKSUM_OFFSET));
+      const checksumRecv = packetData[FIRMWARE_CHECKSUM_OFFSET] | (packetData[FIRMWARE_CHECKSUM_OFFSET + 1] << 8);
 
       if (checksumCalc !== checksumRecv) {
         this.bufferLength--;
@@ -84,16 +96,21 @@ class ProtocolParser {
       }
 
       const view = new DataView(packetData.buffer, packetData.byteOffset, packetData.byteLength);
+      const flags = view.getUint8(29);
       const payload = {
-        roll: view.getFloat32(2, true),
-        pitch: view.getFloat32(6, true),
-        yaw: view.getFloat32(10, true),
+        version: view.getUint8(2),
+        heartbeat: view.getUint8(3),
+        roll: view.getFloat32(4, true),
+        pitch: view.getFloat32(8, true),
+        yaw: view.getFloat32(12, true),
         rcChannels: [],
-        mode: view.getUint8(26)
+        mode: view.getUint8(28),
+        flags,
+        armed: (flags & FirmwareFlags.ARMED) !== 0
       };
 
       for (let i = 0; i < 6; i++) {
-        payload.rcChannels.push(view.getUint16(14 + i * 2, true));
+        payload.rcChannels.push(view.getUint16(16 + i * 2, true));
       }
 
       packets.push({

@@ -4,3 +4,7 @@ dist/
 .DS_Store
 *.log
 .pio/
+sim/build/
+sim/out/
+firmware/test_host/build/
+__pycache__/

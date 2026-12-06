@@ -1,0 +1,26 @@
+name FBWA hand launch, climb, turns
+description Boot on the ground, arm with the rudder gesture, hand launch in FBWA, climb to ~50 m, fly left and right turns. Checks the stabilised attitude loops and that the estimate tracks the truth.
+duration 90
+seed 1
+set gps_rate 5
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 12   arm_gesture
+at 16   throttle 1750 over 1
+at 17.5 launch 11 8
+at 18   pitch 1650
+at 30   pitch 1550
+at 40   roll 1800
+at 48   roll 1500
+at 55   roll 1200
+at 63   roll 1500
+at 70   throttle 1550 ; pitch 1500
+
+assert log "ARMED" 10 16
+assert always 20 90 alt > 5
+assert eventually 25 60 alt > 30
+assert always 22 90 roll_err > -8 and roll_err < 8
+assert always 22 90 pitch_err > -10 and pitch_err < 10
+assert at 45 roll > 15
+assert at 59 roll < -15
+assert no_crash

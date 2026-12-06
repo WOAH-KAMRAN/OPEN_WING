@@ -1,0 +1,23 @@
+name FBWA in severe turbulence with gusts and a thermal
+description Pilot flies a heading/altitude in FBWA through severe Dryden turbulence, a strong 1-cosine side gust, a vertical gust and a thermal. Checks the attitude loops and AHRS stay sane (no upset) under rough air.
+duration 120
+seed 12
+set gps_rate 5
+set wind 6 240
+set turbulence severe
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 12   arm_gesture
+at 16   throttle 1750 over 1
+at 17.5 launch 12 10
+at 18   pilot heading 330 alt 70
+at 50   gust 7 60 3
+at 65   gust 4 0 2 -4
+at 70   thermal 300 -150 50 3
+at 80   pilot heading 150 alt 70
+
+assert always 25 end alt > 25
+assert always 25 end roll > -60 and roll < 60
+assert always 25 end roll_err > -15 and roll_err < 15
+assert always 25 end airspeed > 7.5
+assert no_crash

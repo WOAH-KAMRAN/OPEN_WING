@@ -15,6 +15,7 @@ const App = () => {
   const [connectionType, setConnectionType] = useState('serial');
   const [connected, setConnected] = useState(false);
   const [wifiUrl, setWifiUrl] = useState('ws://192.168.4.1:8080');
+  const [simUrl, setSimUrl] = useState('ws://localhost:8080');
   const [systemTime, setSystemTime] = useState('');
 
   const stateManagerRef = React.useRef(new StateManager());
@@ -62,6 +63,11 @@ const App = () => {
     if (connectionType === 'serial') {
       parserRef.current.setProtocol('firmware');
       const success = await serialRef.current.connect();
+      setConnected(success);
+    } else if (connectionType === 'sim') {
+      // SITL simulator (sim/, --ws PORT) streams the firmware's 64-byte telemetry packets
+      parserRef.current.setProtocol('firmware');
+      const success = wsRef.current.connect(simUrl);
       setConnected(success);
     } else {
       parserRef.current.setProtocol('new');
@@ -144,7 +150,19 @@ const App = () => {
           >
             <option value="serial">USB Serial</option>
             <option value="wifi">WiFi</option>
+            <option value="sim">Simulator</option>
           </select>
+
+          {connectionType === 'sim' && (
+            <input
+              type="text"
+              value={simUrl}
+              onChange={(e) => setSimUrl(e.target.value)}
+              placeholder="ws://localhost:8080"
+              className="inp inp-sm"
+              style={{ width: '180px' }}
+            />
+          )}
 
           {connectionType === 'wifi' && (
             <input

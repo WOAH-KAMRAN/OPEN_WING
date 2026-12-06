@@ -27,4 +27,7 @@
 #define PIN_GPS_TX           33
 #define PIN_GPS_RX           32
 
+// BMP280 barometer (I2C, shared bus with MPU6050/mag)
+#define BMP280_I2C_ADDR      0x76
+
 #endif

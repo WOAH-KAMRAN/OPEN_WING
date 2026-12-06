@@ -1,0 +1,18 @@
+name HAZARD: receiver failsafe set to HOLD
+known_issue With the receiver's failsafe left at "hold last position" it keeps sending normal IBUS frames after the link drops, so the FC cannot detect the loss and keeps flying the last stick command. Configure the RX failsafe so throttle goes below RC_FS_THROTTLE_US (950 us).
+description Same fly-away as scenario 03 but the receiver holds the last stick positions on signal loss. The desired behaviour (RC failsafe -> RTL) cannot happen.
+duration 140
+seed 6
+set gps_rate 5
+set rx_failsafe hold
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 12   arm_gesture
+at 16   throttle 1700 over 1
+at 17.5 launch 11 8
+at 18   pilot heading 60 alt 60
+when dist_home > 300 : roll 1650 ; rc_link off ; mark link lost while turning
+
+assert log "RC FAILSAFE"
+assert eventually 40 130 mode == RTL
+assert no_crash

@@ -1,0 +1,385 @@
+// Host-side tests. Navigation tests fly a simple kinematic fixed-wing model:
+//   roll follows the command with a first-order lag, turn rate = g*tan(roll)/V,
+//   optional constant wind. Positive roll = right bank = clockwise turn, which is
+//   the same convention FBWA uses (stick right -> positive roll setpoint).
+#include <Arduino.h>
+#include <vector>
+
+#include "navigation/nav_math.h"
+#include "navigation/l1_controller.h"
+#include "navigation/rtl.h"
+#include "navigation/auto_mode.h"
+#include "navigation/loiter.h"
+#include "navigation/navigation.h"
+#include "sensors/gps.h"
+#include "io/ibus.h"
+#include "control/altitude_controller.h"
+
+uint32_t g_sim_time_ms = 0;
+
+static int g_failures = 0;
+static int g_checks = 0;
+#define CHECK(cond, ...)                                              \
+    do {                                                              \
+        g_checks++;                                                   \
+        if (!(cond)) {                                                \
+            g_failures++;                                             \
+            printf("  FAIL %s:%d: %s | ", __FILE__, __LINE__, #cond); \
+            printf(__VA_ARGS__);                                      \
+            printf("\n");                                             \
+        }                                                             \
+    } while (0)
+
+using nav_math::Vec2;
+
+static const double LAT0 = 47.0, LON0 = 8.0;
+static const float DT = 0.02f;  // 50 Hz nav loop, as in the firmware
+
+struct Plane {
+    float n, e;          // metres from (LAT0, LON0)
+    float psi;           // air heading, rad
+    float phi = 0.0f;    // roll, rad
+    float V = 15.0f;     // airspeed
+    float wind_n = 0.0f, wind_e = 0.0f;
+
+    GPSData gps() const {
+        GPSData g = {};
+        nav_math::applyOffset(LAT0, LON0, Vec2{n, e}, g.latitude, g.longitude);
+        float vn = V * cosf(psi) + wind_n, ve = V * sinf(psi) + wind_e;
+        g.ground_speed = sqrtf(vn * vn + ve * ve);
+        float crs = atan2f(ve, vn) * 180.0f / (float)M_PI;
+        g.course = crs < 0 ? crs + 360.0f : crs;
+        g.fix_quality = 1;
+        g.satellites = 10;
+        g.fix_valid = true;
+        return g;
+    }
+    void step(float roll_cmd, float dt) {
+        phi += (roll_cmd - phi) * (dt / 0.4f);
+        psi += 9.80665f * tanf(phi) / V * dt;
+        n += (V * cosf(psi) + wind_n) * dt;
+        e += (V * sinf(psi) + wind_e) * dt;
+        g_sim_time_ms += (uint32_t)(dt * 1000.0f + 0.5f);
+    }
+};
+
+static void latlon(float n, float e, double &lat, double &lon) {
+    nav_math::applyOffset(LAT0, LON0, Vec2{n, e}, lat, lon);
+}
+
+// ---------------------------------------------------------------------------
+static void test_l1_signs() {
+    printf("L1 sign convention\n");
+    L1Controller l1;
+    double bl, bo;
+    latlon(2000, 0, bl, bo);  // target far north
+    Plane p{0, 0, (float)M_PI / 2};  // heading east
+    l1.update(p.gps(), LAT0, LON0, bl, bo, 15.0f, 90.0f, DT);
+    CHECK(l1.getDesiredRoll() < -0.1f, "heading east, target north: expected left bank, got %.3f", l1.getDesiredRoll());
+
+    Plane q{0, 0, -(float)M_PI / 2};  // heading west
+    l1.reset();
+    l1.update(q.gps(), LAT0, LON0, bl, bo, 15.0f, 270.0f, DT);
+    CHECK(l1.getDesiredRoll() > 0.1f, "heading west, target north: expected right bank, got %.3f", l1.getDesiredRoll());
+
+    // On a north track, 40 m east of it, heading north: must turn left (back to track).
+    Plane r{100, 40, 0};
+    l1.reset();
+    l1.update(r.gps(), LAT0, LON0, bl, bo, 15.0f, 0.0f, DT);
+    CHECK(l1.getDesiredRoll() < -0.02f, "right of track: expected left bank, got %.3f", l1.getDesiredRoll());
+    CHECK(l1.getCrossTrackError() > 35.0f, "xtrack should be ~+40 (right), got %.1f", l1.getCrossTrackError());
+}
+
+static bool fly_to(Plane &p, double a_lat, double a_lon, float bn, float be, float tmax,
+                   float *max_xtrack_late = nullptr) {
+    L1Controller l1;
+    double bl, bo;
+    latlon(bn, be, bl, bo);
+    float t = 0, worst = 0;
+    while (t < tmax) {
+        GPSData g = p.gps();
+        l1.update(g, a_lat, a_lon, bl, bo, g.ground_speed, g.course, DT);
+        if (l1.isWaypointReached()) {
+            if (max_xtrack_late) *max_xtrack_late = worst;
+            return true;
+        }
+        if (t > 40.0f) worst = fmaxf(worst, fabsf(l1.getCrossTrackError()));
+        p.step(l1.getDesiredRoll(), DT);
+        t += DT;
+    }
+    if (max_xtrack_late) *max_xtrack_late = worst;
+    return false;
+}
+
+static void test_waypoint_capture() {
+    printf("Waypoint capture / track following\n");
+    {
+        Plane p{0, 100, (float)M_PI / 2};  // 100 m east of track, heading further east
+        float xt = 0;
+        bool ok = fly_to(p, LAT0, LON0, 1500, 0, 200, &xt);
+        CHECK(ok, "did not reach waypoint when starting off-track heading away");
+        CHECK(xt < 5.0f, "track not held after capture: max |xtrack| %.1f m", xt);
+    }
+    {
+        Plane p{0, 0, (float)M_PI};  // at A heading south, waypoint north
+        bool ok = fly_to(p, LAT0, LON0, 800, 0, 200);
+        CHECK(ok, "did not turn around to reach waypoint behind");
+    }
+    {
+        Plane p{0, -50, 0};  // west of track, heading north, 6 m/s crosswind from the west
+        p.wind_e = 6.0f;
+        float xt = 0;
+        bool ok = fly_to(p, LAT0, LON0, 2000, 0, 300, &xt);
+        CHECK(ok, "did not reach waypoint in crosswind");
+        CHECK(xt < 8.0f, "crosswind track error too large: %.1f m", xt);
+    }
+    {
+        // Miss the acceptance radius: should still sequence via the finish line.
+        L1Controller l1;
+        double bl, bo;
+        latlon(500, 0, bl, bo);
+        Plane far{0, 80, 0};
+        bool reached = false;
+        for (int i = 0; i < 3000 && !reached; i++) {
+            GPSData g = far.gps();
+            l1.update(g, LAT0, LON0, bl, bo, g.ground_speed, g.course, DT);
+            reached = l1.isWaypointReached();
+            far.step(0.0f, DT);  // fly straight, ignoring commands, passing 80 m abeam
+        }
+        CHECK(reached, "waypoint passed abeam was never marked reached");
+    }
+}
+
+static void loiter_stats(Plane p, int dir, float radius, float tsim, float &mean_err, float &max_err, float &mean_tangent) {
+    LoiterMode lm;
+    lm.enter(LAT0, LON0, 50.0f, radius, dir);
+    float t = 0, sum = 0, sum_tan = 0;
+    int n = 0;
+    max_err = 0;
+    while (t < tsim) {
+        GPSData g = p.gps();
+        lm.update(g, g.ground_speed, g.course);
+        p.step(lm.getDesiredRoll(), DT);
+        t += DT;
+        if (t > tsim - 90.0f) {
+            float r = sqrtf(p.n * p.n + p.e * p.e);
+            float err = fabsf(r - radius);
+            sum += err;
+            max_err = fmaxf(max_err, err);
+            Vec2 pu = {p.n / r, p.e / r};
+            Vec2 v = {cosf(p.psi), sinf(p.psi)};
+            sum_tan += nav_math::cross(pu, v);  // + = clockwise
+            n++;
+        }
+    }
+    mean_err = sum / n;
+    mean_tangent = sum_tan / n;
+}
+
+static void test_loiter() {
+    printf("Loiter\n");
+    float mean, mx, tan;
+    loiter_stats(Plane{0, 400, 0}, 1, 60.0f, 240, mean, mx, tan);
+    CHECK(mean < 3.0f, "CW loiter mean radius error %.1f m", mean);
+    CHECK(tan > 0.8f, "CW loiter should circle clockwise (tangent %.2f)", tan);
+
+    loiter_stats(Plane{-300, 0, (float)M_PI / 2}, -1, 60.0f, 240, mean, mx, tan);
+    CHECK(mean < 3.0f, "CCW loiter mean radius error %.1f m", mean);
+    CHECK(tan < -0.8f, "CCW loiter should circle counter-clockwise (tangent %.2f)", tan);
+
+    Plane w{0, 0, 0};  // start at the center
+    w.wind_n = 5.0f;
+    loiter_stats(w, 1, 80.0f, 300, mean, mx, tan);
+    CHECK(mean < 12.0f, "loiter in 5 m/s wind: mean radius error %.1f m", mean);
+}
+
+static void test_rtl() {
+    printf("RTL\n");
+    RTLMode rtl;
+    Plane p{900, -700, (float)M_PI / 4};  // NE heading, home is south-east of it
+    rtl.enter(p.gps(), 20.0f, LAT0, LON0);
+    CHECK(rtl.getTargetAltitude() == RTL_ALT_DEFAULT_M, "return alt should be default when lower, got %.1f", rtl.getTargetAltitude());
+    float t = 0;
+    while (t < 400) {
+        GPSData g = p.gps();
+        rtl.update(g, 50.0f, g.ground_speed, g.course, DT);
+        p.step(rtl.getDesiredRoll(), DT);
+        t += DT;
+    }
+    float r = sqrtf(p.n * p.n + p.e * p.e);
+    CHECK(rtl.getState() == RTL_DESCEND, "RTL should end loitering at the final altitude, state %d", rtl.getState());
+    CHECK(fabsf(r - RTL_LOITER_RADIUS_M) < 10.0f, "RTL should circle home at loiter radius, r=%.1f", r);
+    CHECK(rtl.getTargetAltitude() >= RTL_ALT_MIN_M, "RTL must never target below RTL_ALT_MIN_M (%.1f)", rtl.getTargetAltitude());
+
+    RTLMode high;
+    Plane h{500, 500, 0};
+    high.enter(h.gps(), 120.0f, LAT0, LON0);
+    CHECK(high.getTargetAltitude() == 120.0f, "RTL from above default should keep current alt, got %.1f", high.getTargetAltitude());
+}
+
+static void test_auto_mission() {
+    printf("AUTO mission\n");
+    Navigation nav;
+    float pts[4][2] = {{600, 0}, {600, 600}, {0, 600}, {0, 0}};
+    for (auto &pt : pts) {
+        double la, lo;
+        latlon(pt[0], pt[1], la, lo);
+        CHECK(nav.addWaypoint(la, lo, 60.0f), "addWaypoint failed");
+    }
+    AutoMode am;
+    am.setNavigation(&nav);
+    Plane p{-100, -50, 0};
+    am.enter(p.gps(), 30.0f);
+    float t = 0;
+    while (t < 600 && !am.isMissionComplete()) {
+        GPSData g = p.gps();
+        am.update(g, 30.0f, g.ground_speed, g.course, DT);
+        p.step(am.getDesiredRoll(), DT);
+        t += DT;
+    }
+    CHECK(am.isMissionComplete(), "square mission not completed (at wp %d)", nav.getCurrentIndex());
+    CHECK(am.getTargetAltitude() > 0.0f, "target altitude should follow waypoints");
+    CHECK(!nav.addWaypoint(91.0, 0.0, 10.0f), "invalid latitude should be rejected");
+}
+
+// ---------------------------------------------------------------------------
+static void nmea(char *out, const char *body) {
+    uint8_t cs = 0;
+    for (const char *p = body; *p; p++) cs ^= (uint8_t)*p;
+    sprintf(out, "$%s*%02X", body, cs);
+}
+
+static void test_gps_parser() {
+    printf("NMEA parser\n");
+    GPS gps;
+    char s[128];
+
+    nmea(s, "GNGGA,123519.00,4807.0381,N,01131.0000,E,1,08,0.9,545.4,M,46.9,M,,");
+    CHECK(gps.parseSentence(s), "GNGGA (multi-GNSS talker) rejected");
+    GPSData d = gps.getData();
+    CHECK(d.fix_valid && d.fix_quality == 1 && d.satellites == 8, "GGA fix fields wrong q=%d sats=%d", d.fix_quality, d.satellites);
+    CHECK(fabs(d.latitude - 48.1173016) < 1e-6 && fabs(d.longitude - 11.5166667) < 1e-6,
+          "GGA position wrong %.7f %.7f", d.latitude, d.longitude);
+    CHECK(fabsf(d.altitude - 545.4f) < 0.01f, "GGA altitude wrong %.2f", d.altitude);
+
+    nmea(s, "GNRMC,123520.00,A,4807.0400,N,01131.0100,E,10.0,084.4,230394,,,A");
+    CHECK(gps.parseSentence(s), "GNRMC rejected");
+    d = gps.getData();
+    CHECK(fabsf(d.ground_speed - 5.14444f) < 0.01f && fabsf(d.course - 84.4f) < 0.01f,
+          "RMC speed/course wrong %.3f %.1f", d.ground_speed, d.course);
+
+    // Stationary: empty course field must not shift the date into the course.
+    nmea(s, "GNRMC,123521.00,A,4807.0400,N,01131.0100,E,0.02,,230394,,,A");
+    CHECK(gps.parseSentence(s), "RMC with empty course rejected");
+    CHECK(fabsf(gps.getData().course - 84.4f) < 0.01f, "empty course should keep last value, got %.1f", gps.getData().course);
+
+    // No fix: all empty fields. Must not produce a fix or garbage position.
+    nmea(s, "GPGGA,123522.00,,,,,0,00,99.99,,,,,,");
+    CHECK(gps.parseSentence(s), "no-fix GGA should still parse");
+    d = gps.getData();
+    CHECK(!d.fix_valid && d.fix_quality == 0, "no-fix GGA reported a fix");
+    CHECK(fabs(d.latitude - 48.1173333) < 1e-5, "no-fix GGA changed the position to %.7f", d.latitude);
+
+    nmea(s, "GPRMC,123523.00,V,,,,,,,230394,,,N");
+    CHECK(gps.parseSentence(s), "void RMC should parse");
+    CHECK(!gps.getData().fix_valid, "void RMC must clear fix_valid");
+
+    nmea(s, "GNGGA,123519.00,4807.0381,N,01131.0000,E,1,08,0.9,545.4,M,46.9,M,,");
+    s[strlen(s) - 1] = (s[strlen(s) - 1] == '0') ? '1' : '0';
+    CHECK(!gps.parseSentence(s), "bad checksum accepted");
+
+    nmea(s, "GNGGA,123519.00,3352.0000,S,15112.0000,W,6,08,0.9,10.0,M,0,M,,");
+    gps.parseSentence(s);
+    CHECK(!gps.getData().fix_valid, "quality 6 (dead-reckoning estimate) must not count as a fix");
+}
+
+static void make_ibus(uint8_t *f, const uint16_t ch[14]) {
+    f[0] = 0x20;
+    f[1] = 0x40;
+    for (int i = 0; i < 14; i++) {
+        f[2 + 2 * i] = ch[i] & 0xFF;
+        f[3 + 2 * i] = ch[i] >> 8;
+    }
+    uint16_t sum = 0;
+    for (int i = 0; i < 30; i++) sum += f[i];
+    uint16_t cs = 0xFFFF - sum;
+    f[30] = cs & 0xFF;
+    f[31] = cs >> 8;
+}
+
+static void test_ibus() {
+    printf("IBUS\n");
+    uint16_t ch[14];
+    for (int i = 0; i < 14; i++) ch[i] = 1500;
+    ch[2] = 1000;
+    ch[0] = 1734;
+    uint8_t f[32];
+    make_ibus(f, ch);
+    CHECK(IBUS::frameValid(f), "valid IBUS frame rejected");
+    IBUSData d = {};
+    IBUS::decodeFrame(f, d);
+    CHECK(d.channels[0] == 1734 && d.channels[2] == 1000, "IBUS decode wrong %d %d", d.channels[0], d.channels[2]);
+    CHECK(!d.failsafe, "normal frame flagged failsafe");
+
+    f[5] ^= 0x01;
+    CHECK(!IBUS::frameValid(f), "corrupted IBUS frame accepted");
+
+    ch[2] = 900;  // receiver failsafe throttle
+    make_ibus(f, ch);
+    IBUS::decodeFrame(f, d);
+    CHECK(d.failsafe, "throttle below RC_FS_THROTTLE_US should flag failsafe");
+
+    IBUS rx;
+    CHECK(rx.isFailsafe(), "IBUS with no frames ever received must report failsafe");
+}
+
+static void test_altitude_controller() {
+    printf("Altitude controller\n");
+    AltitudeController ac;
+    ac.update(100.0f, 50.0f, 0.0f, DT);
+    CHECK(ac.getDesiredPitch() > 0.05f && ac.getDesiredThrottle() > NAV_CRUISE_THROTTLE,
+          "below target: pitch %.3f thr %.2f", ac.getDesiredPitch(), ac.getDesiredThrottle());
+    CHECK(ac.getDesiredPitch() <= NAV_PITCH_MAX_RAD, "pitch above limit");
+    ac.reset();
+    ac.update(30.0f, 80.0f, 0.0f, DT);
+    CHECK(ac.getDesiredPitch() < -0.05f && ac.getDesiredThrottle() < NAV_CRUISE_THROTTLE,
+          "above target: pitch %.3f thr %.2f", ac.getDesiredPitch(), ac.getDesiredThrottle());
+    CHECK(ac.getDesiredPitch() >= NAV_PITCH_MIN_RAD && ac.getDesiredThrottle() >= NAV_THR_MIN, "limits violated");
+
+    // Closed loop on a point-mass: vs = V*sin(pitch) (lagged)
+    ac.reset();
+    float alt = 20.0f, vs = 0.0f;
+    for (int i = 0; i < 50 * 60; i++) {
+        ac.update(50.0f, alt, vs, DT);
+        float vs_cmd = NAV_CRUISE_SPEED_MS * sinf(ac.getDesiredPitch());
+        vs += (vs_cmd - vs) * (DT / 1.0f);
+        alt += vs * DT;
+    }
+    CHECK(fabsf(alt - 50.0f) < 1.5f, "altitude hold did not converge: %.2f m", alt);
+}
+
+static void test_pwm_math() {
+    printf("PWM duty math\n");
+    // Same expression as PWMOutput::writeMicroseconds.
+    const uint32_t max_duty = (1UL << 16) - 1, freq = 50;
+    for (uint32_t us : {1000u, 1500u, 2000u}) {
+        uint64_t duty = ((uint64_t)us * freq * max_duty) / 1000000ULL;
+        double expected = us / 20000.0 * max_duty;
+        CHECK(fabs((double)duty - expected) < 1.0, "%u us -> duty %llu, expected %.0f", us,
+              (unsigned long long)duty, expected);
+    }
+}
+
+int main() {
+    test_l1_signs();
+    test_waypoint_capture();
+    test_loiter();
+    test_rtl();
+    test_auto_mission();
+    test_gps_parser();
+    test_ibus();
+    test_altitude_controller();
+    test_pwm_math();
+    printf("\n%d checks, %d failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}

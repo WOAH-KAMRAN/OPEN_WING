@@ -1,0 +1,33 @@
+name Arming and ground safety checks
+description Arming must be refused with the throttle up or without an RC link; the motor must never spin while disarmed; flash writes and AUTO without waypoints are refused; rudder disarm works on the ground.
+duration 50
+seed 7
+set gps_rate 5
+
+at 0    switch manual ; sticks 1500 1500 1600 1500
+at 6    cli ARM
+at 6    mark ARM with throttle up
+at 9    throttle 1000 ; rc_link off
+at 11   cli ARM
+at 13   rc_link on
+at 15   arm_gesture
+at 20   cli SAVE
+at 22   throttle 1300
+at 26   throttle 1000
+at 27   disarm_gesture
+at 32   throttle 1500
+at 36   throttle 1000 ; cli SAVE
+at 38   switch fbwa
+at 40   cli AUTO
+
+assert log "Arm refused: throttle not low" 6 7
+assert always 0 15 motor < 0.001
+assert log "Arm refused: no RC link" 11 12
+assert log "ARMED" 15 19
+assert log "Refused: disarm first" 20 21
+assert at 25 motor > 0.15
+assert log "DISARMED (rudder)" 27 31
+assert always 31 end motor < 0.001
+assert log "Config saved to flash" 36 37
+assert log "Mode AUTO refused (CLI): no waypoints" 40 41
+assert no_crash

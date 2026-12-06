@@ -1,0 +1,24 @@
+name Mode switch is edge-triggered; CLI modes stick
+description A CLI mode (RTL) must not be overridden by the unchanged switch position every 20 ms; moving the switch must take control back. STABILIZE and FBWA come from the 3-position switch.
+duration 110
+seed 10
+set gps_rate 5
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 12   arm_gesture
+at 16   throttle 1700 over 1
+at 17.5 launch 11 8
+at 18   pilot heading 120 alt 50
+at 40   cli RTL
+at 70   switch stabilize
+at 80   switch fbwa
+at 90   cli LOITER
+at 100  pilot off ; throttle 1500 ; switch manual
+
+assert log "Mode -> RTL (CLI)" 40 41
+assert always 41 70 mode == RTL
+assert eventually 70 71 mode == STABILIZE
+assert eventually 80 81 mode == FBWA
+assert eventually 90 91 mode == LOITER
+assert eventually 100 101 mode == MANUAL
+assert no_crash

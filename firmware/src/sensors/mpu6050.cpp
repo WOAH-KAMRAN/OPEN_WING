@@ -85,30 +85,27 @@ bool MPU6050::begin() {
 }
 
 bool MPU6050::configure(uint16_t sample_rate) {
-    // Set sample rate divider
-    // Sample rate = gyro_rate / (1 + divider)
-    // Default gyro rate is 8kHz
-    uint8_t divider = 8000 / sample_rate - 1;
-    if (divider > 255) divider = 255;
-    if (!writeRegister(MPU6050_REG_SMPLRT_DIV, divider)) return false;
-    
-    // Configure digital low-pass filter (DLPF)
-    // 0 = 260Hz, 1 = 184Hz, 2 = 94Hz, 3 = 44Hz, 4 = 21Hz, 5 = 10Hz, 6 = 5Hz
+    // DLPF config 3 = 44 Hz bandwidth. With the DLPF enabled (1..6) the gyro
+    // output rate is 1 kHz, not 8 kHz; sample rate = 1 kHz / (1 + divider).
     if (!writeRegister(MPU6050_REG_CONFIG, 0x03)) return false;
-    
-    // Set gyro scale to ±250 deg/s
-    if (!writeRegister(MPU6050_REG_GYRO_CONFIG, 0x00)) return false;
-    
-    // Set accel scale to ±2g
-    if (!writeRegister(MPU6050_REG_ACCEL_CONFIG, 0x00)) return false;
-    
+
+    if (sample_rate == 0 || sample_rate > 1000) sample_rate = 1000;
+    uint16_t div = 1000 / sample_rate - 1;
+    if (div > 255) div = 255;
+    if (!writeRegister(MPU6050_REG_SMPLRT_DIV, (uint8_t)div)) return false;
+
+    // Fixed-wing roll rates exceed 250 deg/s and turns/turbulence exceed 2 g:
+    // use +/-1000 deg/s and +/-8 g so the sensors don't saturate.
+    if (!setGyroScale(2)) return false;
+    if (!setAccelScale(2)) return false;
+
     delay(10);
     return true;
 }
 
-void MPU6050::setAccelScale(uint8_t scale) {
+bool MPU6050::setAccelScale(uint8_t scale) {
     // scale: 0=±2g, 1=±4g, 2=±8g, 3=±16g
-    if (!writeRegister(MPU6050_REG_ACCEL_CONFIG, scale << 3)) return;
+    if (!writeRegister(MPU6050_REG_ACCEL_CONFIG, scale << 3)) return false;
     
     switch (scale) {
         case 0: accel_scale = ACCEL_SCALE_2G; break;
@@ -116,11 +113,12 @@ void MPU6050::setAccelScale(uint8_t scale) {
         case 2: accel_scale = ACCEL_SCALE_8G; break;
         case 3: accel_scale = ACCEL_SCALE_16G; break;
     }
+    return true;
 }
 
-void MPU6050::setGyroScale(uint8_t scale) {
+bool MPU6050::setGyroScale(uint8_t scale) {
     // scale: 0=±250dps, 1=±500dps, 2=±1000dps, 3=±2000dps
-    if (!writeRegister(MPU6050_REG_GYRO_CONFIG, scale << 3)) return;
+    if (!writeRegister(MPU6050_REG_GYRO_CONFIG, scale << 3)) return false;
     
     switch (scale) {
         case 0: gyro_scale = GYRO_SCALE_250DPS; break;
@@ -128,10 +126,12 @@ void MPU6050::setGyroScale(uint8_t scale) {
         case 2: gyro_scale = GYRO_SCALE_1000DPS; break;
         case 3: gyro_scale = GYRO_SCALE_2000DPS; break;
     }
+    return true;
 }
 
-void MPU6050::calibrateGyro(uint16_t samples) {
+bool MPU6050::calibrateGyro(uint16_t samples) {
     int32_t sum_x = 0, sum_y = 0, sum_z = 0;
+    uint16_t good = 0;
     
     Serial.println("Calibrating gyro... Keep sensor still!");
     
@@ -141,15 +141,21 @@ void MPU6050::calibrateGyro(uint16_t samples) {
             sum_x += gx;
             sum_y += gy;
             sum_z += gz;
+            good++;
         }
         delay(1);
     }
     
-    gyro_bias_x = (float)sum_x / samples;
-    gyro_bias_y = (float)sum_y / samples;
-    gyro_bias_z = (float)sum_z / samples;
+    if (good == 0) {
+        Serial.println("Gyro calibration FAILED: no samples");
+        return false;
+    }
+    gyro_bias_x = (float)sum_x / good;
+    gyro_bias_y = (float)sum_y / good;
+    gyro_bias_z = (float)sum_z / good;
     
     Serial.printf("Gyro bias: %.2f, %.2f, %.2f\n", gyro_bias_x, gyro_bias_y, gyro_bias_z);
+    return true;
 }
 
 bool MPU6050::readRaw(int16_t &ax, int16_t &ay, int16_t &az,

@@ -10,6 +10,13 @@ Telemetry::Telemetry(uart_port_t uart_num_param) : uart_num(uart_num_param), hea
 }
 
 bool Telemetry::begin() {
+    if (uart_is_driver_installed(uart_num)) {
+        // Port shared with the IBUS receiver (which only uses RX, same baud rate):
+        // just route this UART's TX line to the telemetry pin. Call after IBUS::begin().
+        return uart_set_pin(uart_num, TELEMETRY_TX_PIN, UART_PIN_NO_CHANGE,
+                            UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) == ESP_OK;
+    }
+
     uart_config_t uart_config = {
         .baud_rate = TELEMETRY_BAUD_RATE,
         .data_bits = UART_DATA_8_BITS,
@@ -50,7 +57,7 @@ uint16_t Telemetry::calculateChecksum() {
 }
 
 void Telemetry::update(const AttitudeData &attitude, const IBUSData &rc_input,
-                       const ControlOutput &output, FlightMode mode, bool mag_healthy, bool home_set) {
+                       const ControlOutput &output, FlightMode mode, uint8_t flags) {
     packet.heartbeat = ++heartbeat_count;
     
     packet.roll = attitude.roll * (180.0f / M_PI);
@@ -63,9 +70,7 @@ void Telemetry::update(const AttitudeData &attitude, const IBUSData &rc_input,
     
     packet.mode = (uint8_t)mode;
     
-    packet.flags = 0;
-    if (mag_healthy) packet.flags |= TELEMETRY_FLAG_MAG_HEALTHY;
-    if (home_set) packet.flags |= TELEMETRY_FLAG_HOME_SET;
+    packet.flags = flags;
     
     packet.checksum = calculateChecksum();
 }

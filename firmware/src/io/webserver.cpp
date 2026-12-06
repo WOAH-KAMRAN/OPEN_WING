@@ -50,55 +50,47 @@ void WebServerHandler::handleRoot() {
 }
 
 void WebServerHandler::handleData() {
-    String json = "{";
-    
+    // Snapshot under the lock, format afterwards: String building allocates and
+    // must not happen while the control loop may be waiting on this mutex.
+    struct G { float kp, ki, kd, integ, err; } g[4];
+    float roll = 0, pitch = 0, yaw = 0;
+    int mode = 0;
+    bool ok = false;
+
     if (xSemaphoreTake(data_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-        json += "\"roll\": " + String(attitude_data->roll * 180.0f / M_PI, 2) + ",";
-        json += "\"pitch\": " + String(attitude_data->pitch * 180.0f / M_PI, 2) + ",";
-        json += "\"yaw\": " + String(attitude_data->yaw * 180.0f / M_PI, 2) + ",";
-        
-        const PID& roll_rate_pid = flight_control->getRollRatePID();
-        const PID& pitch_rate_pid = flight_control->getPitchRatePID();
-        const PID& roll_angle_pid = flight_control->getRollAnglePID();
-        const PID& pitch_angle_pid = flight_control->getPitchAnglePID();
-        
-        json += "\"roll_rate_pid\": {";
-        json += "\"kp\": " + String(roll_rate_pid.getKp(), 4) + ",";
-        json += "\"ki\": " + String(roll_rate_pid.getKi(), 4) + ",";
-        json += "\"kd\": " + String(roll_rate_pid.getKd(), 4) + ",";
-        json += "\"integral\": " + String(roll_rate_pid.getIntegral(), 4) + ",";
-        json += "\"error\": " + String(roll_rate_pid.getPrevError(), 4);
-        json += "},";
-        
-        json += "\"pitch_rate_pid\": {";
-        json += "\"kp\": " + String(pitch_rate_pid.getKp(), 4) + ",";
-        json += "\"ki\": " + String(pitch_rate_pid.getKi(), 4) + ",";
-        json += "\"kd\": " + String(pitch_rate_pid.getKd(), 4) + ",";
-        json += "\"integral\": " + String(pitch_rate_pid.getIntegral(), 4) + ",";
-        json += "\"error\": " + String(pitch_rate_pid.getPrevError(), 4);
-        json += "},";
-        
-        json += "\"roll_angle_pid\": {";
-        json += "\"kp\": " + String(roll_angle_pid.getKp(), 4) + ",";
-        json += "\"ki\": " + String(roll_angle_pid.getKi(), 4) + ",";
-        json += "\"kd\": " + String(roll_angle_pid.getKd(), 4) + ",";
-        json += "\"integral\": " + String(roll_angle_pid.getIntegral(), 4) + ",";
-        json += "\"error\": " + String(roll_angle_pid.getPrevError(), 4);
-        json += "},";
-        
-        json += "\"pitch_angle_pid\": {";
-        json += "\"kp\": " + String(pitch_angle_pid.getKp(), 4) + ",";
-        json += "\"ki\": " + String(pitch_angle_pid.getKi(), 4) + ",";
-        json += "\"kd\": " + String(pitch_angle_pid.getKd(), 4) + ",";
-        json += "\"integral\": " + String(pitch_angle_pid.getIntegral(), 4) + ",";
-        json += "\"error\": " + String(pitch_angle_pid.getPrevError(), 4);
-        json += "},";
-        
-        json += "\"flight_mode\": " + String(*flight_mode);
-        
+        roll = attitude_data->roll;
+        pitch = attitude_data->pitch;
+        yaw = attitude_data->yaw;
+        const PID *p[4] = {&flight_control->getRollRatePID(), &flight_control->getPitchRatePID(),
+                           &flight_control->getRollAnglePID(), &flight_control->getPitchAnglePID()};
+        for (int i = 0; i < 4; i++) {
+            g[i] = {p[i]->getKp(), p[i]->getKi(), p[i]->getKd(), p[i]->getIntegral(), p[i]->getPrevError()};
+        }
+        mode = (int)*flight_mode;
         xSemaphoreGive(data_mutex);
+        ok = true;
     }
-    
+
+    if (!ok) {
+        server.send(503, "application/json", "{}");
+        return;
+    }
+
+    const char *names[4] = {"roll_rate_pid", "pitch_rate_pid", "roll_angle_pid", "pitch_angle_pid"};
+    String json = "{";
+    json += "\"roll\": " + String(roll * 180.0f / M_PI, 2) + ",";
+    json += "\"pitch\": " + String(pitch * 180.0f / M_PI, 2) + ",";
+    json += "\"yaw\": " + String(yaw * 180.0f / M_PI, 2) + ",";
+    for (int i = 0; i < 4; i++) {
+        json += "\"" + String(names[i]) + "\": {";
+        json += "\"kp\": " + String(g[i].kp, 4) + ",";
+        json += "\"ki\": " + String(g[i].ki, 4) + ",";
+        json += "\"kd\": " + String(g[i].kd, 4) + ",";
+        json += "\"integral\": " + String(g[i].integ, 4) + ",";
+        json += "\"error\": " + String(g[i].err, 4);
+        json += "},";
+    }
+    json += "\"flight_mode\": " + String(mode);
     json += "}";
     server.send(200, "application/json", json);
 }

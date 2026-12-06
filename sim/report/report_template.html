@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenWing Flight Report</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300;
+  --good: #0ca30c; --good-ink: #006300; --warning: #fab219; --critical: #d03b3b;
+  --sky: #cde2fb; --ground: #e9dcc6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c;
+    --good-ink: #0ca30c; --sky: #1c3a5e; --ground: #3d3426;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c;
+  --good-ink: #0ca30c; --sky: #1c3a5e; --ground: #3d3426;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1280px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+p { margin: 0 0 8px; color: var(--ink2); }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 14px; }
+.row { display: grid; gap: 14px; margin-top: 14px; }
+.top { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+@media (max-width: 860px) { .top { grid-template-columns: minmax(0, 1fr); } }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--ring); }
+.chip svg { width: 14px; height: 14px; }
+.pass { color: var(--good-ink); } .fail { color: var(--critical); } .xfail { color: var(--ink2); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
+.tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .k { font-size: 12px; color: var(--muted); }
+.known { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--warning); background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--ink); border-radius: 4px; }
+.player { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+.player input[type=range] { flex: 1; min-width: 160px; }
+button, select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.tnow { font-variant-numeric: tabular-nums; min-width: 92px; font-weight: 600; }
+canvas { display: block; width: 100%; }
+.map-wrap { position: relative; }
+#map { height: 520px; border-radius: 6px; cursor: grab; touch-action: none; }
+.side { display: grid; gap: 14px; align-content: start; }
+#adi { width: 100%; max-width: 260px; aspect-ratio: 1; margin: 0 auto; }
+.readout { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-variant-numeric: tabular-nums; font-size: 13px; }
+.readout dt { color: var(--muted); } .readout dd { margin: 0; text-align: right; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink2); margin: 2px 0 6px; }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+.legend i.box { height: 10px; width: 10px; border-radius: 2px; }
+.legend i.dash { background: none !important; border-top: 2px dashed; height: 0; }
+.chart { position: relative; margin-top: 6px; }
+.chart h3 { font-size: 13px; margin: 8px 0 0; font-weight: 600; }
+.tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--ring); box-shadow: 0 4px 16px rgba(0,0,0,.15); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-variant-numeric: tabular-nums; display: none; z-index: 20; white-space: nowrap; }
+.tip .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.log { max-height: 340px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.log div { padding: 1px 4px; cursor: pointer; border-radius: 3px; white-space: pre-wrap; word-break: break-word; }
+.log div:hover { background: color-mix(in srgb, var(--s1) 12%, transparent); }
+.log .t { color: var(--muted); margin-right: 8px; }
+.log .k { display: inline-block; min-width: 58px; color: var(--ink2); }
+.log .near { background: color-mix(in srgb, var(--s1) 16%, transparent); }
+.tabs { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.tabs button[aria-pressed=true] { border-color: var(--s1); color: var(--s1); }
+.warn li { margin-bottom: 4px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+footer { margin-top: 18px; color: var(--muted); font-size: 12px; }
+a { color: var(--s1); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <h1 id="title">Flight report</h1><span id="verdict"></span>
+    </div>
+    <p id="desc"></p>
+    <div id="known"></div>
+    <div class="tiles" id="tiles"></div>
+  </header>
+
+  <div class="row"><div class="card player">
+    <button id="play" aria-label="Play">&#9654; Play</button>
+    <select id="speed" aria-label="Playback speed"><option>1</option><option>2</option><option selected>5</option><option>10</option><option>20</option></select>
+    <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Time">
+    <span class="tnow" id="tnow">0.0 s</span>
+  </div></div>
+
+  <div class="row top">
+    <div class="card map-wrap">
+      <h2>Ground track</h2>
+      <div class="legend" id="mapLegend"></div>
+      <canvas id="map" aria-label="Ground track map"></canvas>
+      <p style="margin-top:6px;font-size:12px">North up · scroll to zoom, drag to pan, double-click to reset. Track colour = flight mode; faded part is after the cursor.</p>
+    </div>
+    <div class="side">
+      <div class="card"><h2>Attitude at cursor</h2>
+        <canvas id="adi" aria-label="Attitude indicator"></canvas>
+        <div class="legend" style="justify-content:center"><span><i style="background:var(--ink)"></i>true horizon</span><span><i class="dash" style="border-color:var(--s2)"></i>firmware estimate</span></div>
+      </div>
+      <div class="card"><h2>State at cursor</h2><dl class="readout" id="readout"></dl></div>
+    </div>
+  </div>
+
+  <div class="row"><div class="card">
+    <h2>Time series</h2>
+    <p style="font-size:12px">Hover for values, click to move the cursor. Solid = simulated truth, orange = what the firmware believes.</p>
+    <div id="charts"></div>
+  </div></div>
+
+  <div class="row top">
+    <div class="card"><h2>Checks</h2><table id="asserts"></table><div id="warnings"></div></div>
+    <div class="card"><h2>Log</h2>
+      <div class="tabs"><button data-tab="events" aria-pressed="true">Events</button><button data-tab="console" aria-pressed="false">Firmware console</button></div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+  <footer id="foot"></footer>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+const D = /*__SIM_DATA__*/null;
+const MODES = ['MANUAL', 'FBWA', 'STABILIZE', 'RTL', 'AUTO', 'LOITER'];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const $ = id => document.getElementById(id);
+const C = {};
+D.columns.forEach((c, i) => C[c] = D.data[i]);
+const T = C.t, N = T.length, T0 = T[0] || 0, T1 = T[N - 1] || 1;
+let cursor = T0, hoverT = null, playing = false;
+const fmt = (v, d = 1) => v == null || Number.isNaN(v) ? '–' : (+v).toFixed(d);
+const idxAt = t => { let lo = 0, hi = N - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (T[m] < t) lo = m + 1; else hi = m; } return lo; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ICON = {
+  pass: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  fail: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  xfail: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 12h-13z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 6.5v3.5M8 12v.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
+};
+
+// ---------------------------------------------------------------- header
+(function header() {
+  const s = D.scenario;
+  document.title = 'Flight report: ' + s.name;
+  $('title').textContent = s.name;
+  $('desc').textContent = s.description || '';
+  const known = !!s.known_issue;
+  const v = known ? (D.passed ? ['xfail', 'XPASS (known issue now passes)'] : ['xfail', 'Expected failure (known issue)'])
+                  : (D.passed ? ['pass', 'All checks passed'] : ['fail', 'Checks failed']);
+  $('verdict').innerHTML = `<span class="chip ${v[0]}">${ICON[v[0] === 'pass' ? 'pass' : v[0] === 'fail' ? 'fail' : 'xfail'] }${v[1]}</span>` +
+    (D.crashed ? ` <span class="chip fail">${ICON.fail}Crashed: ${esc(D.crash_reason)}</span>` : '');
+  if (known) $('known').innerHTML = `<div class="known"><b>Known issue.</b> ${esc(s.known_issue)}</div>`;
+  const max = k => C[k] ? Math.max(...C[k].filter(x => x != null)) : NaN;
+  const air = C.alt.map((a, i) => C.airspeed[i] > 3 && a > 1 ? i : -1).filter(i => i >= 0);
+  const rms = k => { if (!air.length) return NaN; let s2 = 0; air.forEach(i => { const e = C[k][i] - C['est_' + k][i]; s2 += e * e; }); return Math.sqrt(s2 / air.length); };
+  const dist = Math.max(...C.north.map((n, i) => Math.hypot(n, C.east[i])));
+  const pass = D.asserts.filter(a => a.passed).length;
+  const tiles = [
+    [fmt(D.scenario.duration, 0) + ' s', 'simulated'],
+    [fmt(max('alt'), 0) + ' m', 'max altitude'],
+    [fmt(dist, 0) + ' m', 'max distance from launch'],
+    [fmt(Math.max(...C.roll.map(Math.abs)), 0) + '°', 'max bank'],
+    [fmt(rms('roll'), 1) + '° / ' + fmt(rms('pitch'), 1) + '°', 'AHRS RMS error roll / pitch'],
+    [pass + ' / ' + D.asserts.length, 'checks passed'],
+    [fmt(D.stats.battery_mah, 0) + ' mAh', 'battery used'],
+  ];
+  $('tiles').innerHTML = tiles.map(t => `<div class="card tile"><div class="v">${t[0]}</div><div class="k">${t[1]}</div></div>`).join('');
+  $('foot').innerHTML = `Scenario <span class="mono">${esc(s.path)}</span> · seed ${s.seed} · ${N} samples · ` +
+    `telemetry packets ${D.stats.telemetry_packets} · IBUS frames ${D.stats.ibus_frames} · I2C transactions ${D.stats.i2c_transactions} (${D.stats.i2c_errors} NACK) · ` +
+    `<a href="log.csv">log.csv</a> · <a href="console.log">console.log</a> · <a href="events.log">events.log</a>`;
+})();
+
+const modeColor = m => css('--s' + ((m | 0) + 1));
+
+// ---------------------------------------------------------------- canvas helper
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [g, r.width, r.height];
+}
+
+// ---------------------------------------------------------------- map
+const map = { cv: $('map'), zoom: 1, cx: 0, cy: 0, base: null };
+(function initMap() {
+  let ns = [...C.north], es = [...C.east];
+  D.waypoints.forEach(w => { ns.push(w[0]); es.push(w[1]); });
+  const r = D.loiter_radius || 60;
+  ns.push(r, -r); es.push(r, -r);
+  const minN = Math.min(...ns), maxN = Math.max(...ns), minE = Math.min(...es), maxE = Math.max(...es);
+  map.base = { cn: (minN + maxN) / 2, ce: (minE + maxE) / 2, span: Math.max(maxN - minN, maxE - minE, 50) * 1.12 };
+  const used = [...new Set(C.mode)].sort();
+  $('mapLegend').innerHTML = used.map(m => `<span><i style="background:${modeColor(m)}"></i>${MODES[m]}</span>`).join('') +
+    `<span><i class="box" style="background:none;border:2px solid var(--ink)"></i>waypoint</span><span><i class="dash" style="border-color:var(--muted)"></i>loiter radius</span>`;
+  let drag = null;
+  map.cv.addEventListener('wheel', e => { e.preventDefault(); map.zoom = Math.min(40, Math.max(0.5, map.zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2))); draw(); }, { passive: false });
+  map.cv.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY, map.cx, map.cy]; map.cv.setPointerCapture(e.pointerId); });
+  map.cv.addEventListener('pointermove', e => { if (!drag) return; const s = mapScale(); map.cx = drag[2] - (e.clientX - drag[0]) / s; map.cy = drag[3] + (e.clientY - drag[1]) / s; draw(); });
+  map.cv.addEventListener('pointerup', () => drag = null);
+  map.cv.addEventListener('dblclick', () => { map.zoom = 1; map.cx = map.cy = 0; draw(); });
+})();
+function mapScale() { const r = map.cv.getBoundingClientRect(); return Math.min(r.width, r.height) / map.base.span * map.zoom; }
+function drawMap() {
+  const [g, W, H] = fit(map.cv), s = mapScale();
+  const X = e => W / 2 + (e - map.base.ce - map.cx) * s, Y = n => H / 2 - (n - map.base.cn - map.cy) * s;
+  g.fillStyle = css('--surface'); g.fillRect(0, 0, W, H);
+  // grid every nice step
+  const step = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(v => v * s > 60) || 10000;
+  g.strokeStyle = css('--grid'); g.lineWidth = 1; g.beginPath();
+  const e0 = map.base.ce + map.cx - W / 2 / s, n0 = map.base.cn + map.cy - H / 2 / s;
+  for (let e = Math.floor(e0 / step) * step; X(e) < W; e += step) { g.moveTo(X(e), 0); g.lineTo(X(e), H); }
+  for (let n = Math.floor(n0 / step) * step; Y(n) > 0; n += step) { g.moveTo(0, Y(n)); g.lineTo(W, Y(n)); }
+  g.stroke();
+  // loiter radius around launch / home
+  const hn = C.home_north.find(v => v != null) ?? 0, he = C.home_east.find(v => v != null) ?? 0;
+  g.setLineDash([5, 5]); g.strokeStyle = css('--muted'); g.lineWidth = 1.5;
+  g.beginPath(); g.arc(X(he), Y(hn), D.loiter_radius * s, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]);
+  // waypoints
+  g.font = '600 11px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  if (D.waypoints.length) {
+    g.strokeStyle = css('--muted'); g.lineWidth = 1; g.setLineDash([2, 4]); g.beginPath();
+    D.waypoints.forEach((w, i) => i ? g.lineTo(X(w[1]), Y(w[0])) : g.moveTo(X(w[1]), Y(w[0]))); g.stroke(); g.setLineDash([]);
+  }
+  D.waypoints.forEach((w, i) => {
+    g.fillStyle = css('--surface'); g.strokeStyle = css('--ink'); g.lineWidth = 2;
+    g.beginPath(); g.arc(X(w[1]), Y(w[0]), 9, 0, 2 * Math.PI); g.fill(); g.stroke();
+    g.fillStyle = css('--ink'); g.fillText(i + 1, X(w[1]), Y(w[0]) + 0.5);
+  });
+  // track by mode, faded after cursor
+  const ci = idxAt(cursor);
+  g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
+  for (let pass = 0; pass < 2; pass++) {
+    g.globalAlpha = pass === 0 ? 0.22 : 1;
+    const a = pass === 0 ? ci : 0, b = pass === 0 ? N - 1 : ci;
+    let i = a;
+    while (i < b) {
+      const m = C.mode[i]; g.strokeStyle = modeColor(m); g.beginPath(); g.moveTo(X(C.east[i]), Y(C.north[i]));
+      while (i < b && C.mode[i] === m) { i++; g.lineTo(X(C.east[i]), Y(C.north[i])); }
+      g.stroke();
+    }
+  }
+  g.globalAlpha = 1;
+  // home / launch
+  g.fillStyle = css('--ink'); g.beginPath(); g.moveTo(X(he), Y(hn) - 8); g.lineTo(X(he) + 7, Y(hn) + 5); g.lineTo(X(he) - 7, Y(hn) + 5); g.closePath(); g.fill();
+  g.fillStyle = css('--surface'); g.font = '700 8px system-ui'; g.fillText('H', X(he), Y(hn) + 1.5);
+  // aircraft
+  const hd = C.heading[ci] * Math.PI / 180, ax = X(C.east[ci]), ay = Y(C.north[ci]);
+  g.save(); g.translate(ax, ay); g.rotate(hd);
+  g.fillStyle = css('--ink'); g.strokeStyle = css('--surface'); g.lineWidth = 2;
+  g.beginPath(); g.moveTo(0, -11); g.lineTo(9, 8); g.lineTo(0, 4); g.lineTo(-9, 8); g.closePath(); g.stroke(); g.fill(); g.restore();
+  // wind arrow (where the wind blows to) + scale bar
+  const wn = C.wind_n[ci], we = C.wind_e[ci], ws = Math.hypot(wn, we);
+  g.fillStyle = css('--ink2'); g.font = '12px system-ui'; g.textAlign = 'left';
+  if (ws > 0.3) {
+    const bx = W - 46, by = 40, k = 22 / ws;
+    g.strokeStyle = css('--ink2'); g.lineWidth = 2; g.beginPath(); g.moveTo(bx - we * k, by + wn * k); g.lineTo(bx + we * k, by - wn * k); g.stroke();
+    const ang = Math.atan2(-wn, we); g.beginPath(); g.moveTo(bx + we * k, by - wn * k);
+    g.lineTo(bx + we * k - 7 * Math.cos(ang - 0.5), by - wn * k - 7 * Math.sin(ang - 0.5));
+    g.lineTo(bx + we * k - 7 * Math.cos(ang + 0.5), by - wn * k - 7 * Math.sin(ang + 0.5)); g.closePath(); g.fill();
+    g.textAlign = 'center'; g.fillText(`wind ${ws.toFixed(1)} m/s`, bx, by + 34);
+  }
+  g.textAlign = 'left'; g.strokeStyle = css('--ink2'); g.lineWidth = 2;
+  g.beginPath(); g.moveTo(12, H - 14); g.lineTo(12 + step * s, H - 14); g.stroke();
+  g.fillText(step + ' m', 12, H - 22);
+  g.fillText('N ↑', 12, 18);
+}
+
+// ---------------------------------------------------------------- attitude indicator
+function drawADI() {
+  const cv = $('adi'), [g, W, H] = fit(cv), i = idxAt(cursor), R = Math.min(W, H) / 2 - 4;
+  const ppd = R / 35;  // pixels per degree of pitch
+  g.save(); g.translate(W / 2, H / 2);
+  g.beginPath(); g.arc(0, 0, R, 0, 2 * Math.PI); g.clip();
+  const horizon = (roll, pitch) => { g.rotate(-roll * Math.PI / 180); g.translate(0, pitch * ppd); };
+  g.save(); horizon(C.roll[i], C.pitch[i]);
+  g.fillStyle = css('--sky'); g.fillRect(-2 * R, -4 * R, 4 * R, 4 * R);
+  g.fillStyle = css('--ground'); g.fillRect(-2 * R, 0, 4 * R, 4 * R);
+  g.strokeStyle = css('--ink'); g.lineWidth = 2; g.beginPath(); g.moveTo(-2 * R, 0); g.lineTo(2 * R, 0); g.stroke();
+  g.lineWidth = 1; g.fillStyle = css('--ink'); g.font = '10px system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  for (let p = -30; p <= 30; p += 10) if (p) { const y = -p * ppd, w = R * 0.25; g.beginPath(); g.moveTo(-w, y); g.lineTo(w, y); g.stroke(); g.fillText(p, w + 4, y); }
+  g.restore();
+  // estimated horizon
+  g.save(); horizon(C.est_roll[i], C.est_pitch[i]);
+  g.setLineDash([7, 5]); g.strokeStyle = css('--s2'); g.lineWidth = 2.5; g.beginPath(); g.moveTo(-2 * R, 0); g.lineTo(2 * R, 0); g.stroke();
+  g.restore();
+  // aircraft symbol
+  g.strokeStyle = css('--warning'); g.lineWidth = 4; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(-R * 0.55, 0); g.lineTo(-R * 0.18, 0); g.lineTo(-R * 0.1, R * 0.08); g.moveTo(R * 0.55, 0); g.lineTo(R * 0.18, 0); g.lineTo(R * 0.1, R * 0.08); g.stroke();
+  g.fillStyle = css('--warning'); g.beginPath(); g.arc(0, 0, 3.5, 0, 2 * Math.PI); g.fill();
+  g.restore();
+  g.strokeStyle = css('--axis'); g.lineWidth = 2; g.beginPath(); g.arc(W / 2, H / 2, R, 0, 2 * Math.PI); g.stroke();
+}
+
+function drawReadout() {
+  const i = idxAt(cursor), f = C.flags[i] | 0;
+  const flag = (bit, name) => (f & bit) ? name : null;
+  const flags = [flag(0x40, 'IMU'), flag(0x01, 'MAG'), flag(0x04, 'GPS'), flag(0x02, 'HOME'), flag(0x08, 'RC FAILSAFE'), flag(0x10, 'GPS FAILSAFE')].filter(Boolean).join(' · ');
+  const rows = [
+    ['Mode', `<span style="color:${modeColor(C.mode[i])}">■</span> ${MODES[C.mode[i]]}${C.fs_override[i] ? ' (failsafe circle)' : ''}`],
+    ['Armed', C.armed[i] ? 'yes' : 'no'],
+    ['Altitude', `${fmt(C.alt[i])} m <span style="color:var(--muted)">(FC ${fmt(C.est_alt[i])})</span>`],
+    ['Target alt', C.target_alt[i] == null ? '–' : fmt(C.target_alt[i]) + ' m'],
+    ['Airspeed / ground', `${fmt(C.airspeed[i])} / ${fmt(C.groundspeed[i])} m/s`],
+    ['Climb', fmt(C.vs[i]) + ' m/s'],
+    ['Roll / pitch', `${fmt(C.roll[i])}° / ${fmt(C.pitch[i])}°`],
+    ['FC estimate', `${fmt(C.est_roll[i])}° / ${fmt(C.est_pitch[i])}°`],
+    ['Heading', fmt(C.heading[i], 0) + '°'],
+    ['Throttle out', fmt(C.out_thr[i] * 100, 0) + ' %'],
+    ['Load factor', fmt(C.load_g[i], 2) + ' g'],
+    ['Battery', `${fmt(C.bat_v[i], 2)} V · ${fmt(C.bat_mah[i], 0)} mAh`],
+    ['Waypoint idx', C.wp[i]],
+    ['Status', flags || '–'],
+  ];
+  $('readout').innerHTML = rows.map(r => `<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('');
+}
+
+// ---------------------------------------------------------------- time-series charts
+const CHARTS = [
+  { title: 'Altitude above launch (m)', series: [['alt', 'true', '--s1'], ['est_alt', 'FC baro', '--s2'], ['target_alt', 'nav target', '--s3', true]] },
+  { title: 'Speed (m/s)', series: [['airspeed', 'airspeed', '--s1'], ['groundspeed', 'ground speed', '--s3']] },
+  { title: 'Roll (°, right +)', series: [['roll', 'true', '--s1'], ['est_roll', 'FC estimate', '--s2']] },
+  { title: 'Pitch (°, nose up +)', series: [['pitch', 'true', '--s1'], ['est_pitch', 'FC estimate', '--s2']] },
+  { title: 'Firmware outputs (−1…1, throttle 0…1)', series: [['out_ail', 'aileron', '--s1'], ['out_ele', 'elevator', '--s2'], ['out_thr', 'throttle', '--s3'], ['out_rud', 'rudder', '--s4']] },
+];
+const charts = [];
+const ML = 46, MR = 10, MT = 8, MB = 22;
+function niceTicks(lo, hi, n) {
+  const span = hi - lo || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6)); return out;
+}
+const xOf = (t, W) => ML + (t - T0) / (T1 - T0) * (W - ML - MR);
+const tOf = (x, W) => T0 + (x - ML) / (W - ML - MR) * (T1 - T0);
+(function buildCharts() {
+  const host = $('charts');
+  CHARTS.forEach(def => {
+    const wrap = document.createElement('div'); wrap.className = 'chart';
+    wrap.innerHTML = `<h3>${def.title}</h3><div class="legend">${def.series.map(s => `<span><i class="${s[3] ? 'dash' : ''}" style="${s[3] ? 'border-color' : 'background'}:var(${s[2]})"></i>${s[1]}</span>`).join('')}</div>`;
+    const cv = document.createElement('canvas'); cv.style.height = '150px'; cv.setAttribute('aria-label', def.title);
+    wrap.appendChild(cv); host.appendChild(wrap);
+    let lo = Infinity, hi = -Infinity;
+    def.series.forEach(s => C[s[0]].forEach(v => { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
+    if (lo === hi) { lo -= 1; hi += 1; }
+    const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+    const ch = { def, cv, lo, hi }; charts.push(ch);
+    attachHover(cv, x => def.series.map(s => [s[1], s[2], C[s[0]][idxAt(x)]]));
+  });
+  // mode / event band
+  const wrap = document.createElement('div'); wrap.className = 'chart';
+  const used = [...new Set(C.mode)].sort();
+  wrap.innerHTML = `<h3>Flight mode and events</h3><div class="legend">${used.map(m => `<span><i class="box" style="background:${modeColor(m)}"></i>${MODES[m]}</span>`).join('')}<span><i style="background:var(--critical);width:3px;height:10px"></i>fault / failsafe / crash</span><span><i style="background:var(--ink2);width:3px;height:10px"></i>other event</span></div>`;
+  const cv = document.createElement('canvas'); cv.style.height = '64px'; cv.setAttribute('aria-label', 'Flight mode timeline');
+  wrap.appendChild(cv); host.appendChild(wrap);
+  charts.push({ band: true, cv });
+  attachHover(cv, t => {
+    const i = idxAt(t), out = [['mode', null, MODES[C.mode[i]]]];
+    D.events.filter(e => Math.abs(e[0] - t) < (T1 - T0) / 150).slice(0, 4).forEach(e => out.push([e[1], null, e[2]]));
+    return out;
+  });
+})();
+const BAD = /fault|crash|error/;
+function isBadEvent(e) { return BAD.test(e[1]) || /FAILSAFE|failsafe/.test(e[2]); }
+function drawChart(ch) {
+  const [g, W, H] = fit(ch.cv);
+  g.fillStyle = css('--surface'); g.fillRect(0, 0, W, H);
+  g.font = '11px system-ui'; g.fillStyle = css('--muted');
+  const xt = niceTicks(T0, T1, Math.max(3, Math.floor(W / 110)));
+  if (ch.band) {
+    const y0 = 6, h = 22;
+    let i = 0;
+    while (i < N - 1) {
+      const m = C.mode[i], a = i; while (i < N - 1 && C.mode[i] === m) i++;
+      const x0 = xOf(T[a], W), x1 = xOf(T[i], W);
+      g.fillStyle = modeColor(m); g.beginPath(); g.roundRect(x0 + 1, y0, Math.max(1, x1 - x0 - 2), h, 4); g.fill();
+    }
+    D.events.filter(e => /mode|fault|crash|arm|trigger|mark|error/.test(e[1]) || /FAILSAFE/.test(e[2])).forEach(e => {
+      g.fillStyle = isBadEvent(e) ? css('--critical') : css('--ink2');
+      g.fillRect(xOf(e[0], W) - 1, y0 + h + 3, 2, 10);
+    });
+    g.fillStyle = css('--muted'); g.textAlign = 'center';
+    xt.forEach(t => g.fillText(t + ' s', xOf(t, W), H - 4));
+  } else {
+    const Yv = v => MT + (ch.hi - v) / (ch.hi - ch.lo) * (H - MT - MB);
+    const yt = niceTicks(ch.lo, ch.hi, 4);
+    g.strokeStyle = css('--grid'); g.lineWidth = 1; g.beginPath();
+    yt.forEach(v => { g.moveTo(ML, Yv(v)); g.lineTo(W - MR, Yv(v)); }); g.stroke();
+    g.textAlign = 'right'; g.textBaseline = 'middle';
+    yt.forEach(v => g.fillText(v, ML - 6, Yv(v)));
+    if (ch.lo < 0 && ch.hi > 0) { g.strokeStyle = css('--axis'); g.beginPath(); g.moveTo(ML, Yv(0)); g.lineTo(W - MR, Yv(0)); g.stroke(); }
+    g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    xt.forEach(t => g.fillText(t + ' s', xOf(t, W), H - 6));
+    g.lineWidth = 2; g.lineJoin = 'round';
+    const stride = Math.max(1, Math.floor(N / (W * 2)));
+    ch.def.series.forEach(s => {
+      const arr = C[s[0]]; g.strokeStyle = css(s[2]); g.setLineDash(s[3] ? [6, 4] : []); g.beginPath();
+      let pen = false;
+      for (let i = 0; i < N; i += stride) {
+        const v = arr[i]; if (v == null) { pen = false; continue; }
+        const x = xOf(T[i], W), y = Yv(v); pen ? g.lineTo(x, y) : g.moveTo(x, y); pen = true;
+      }
+      g.stroke();
+    });
+    g.setLineDash([]);
+  }
+  // cursor + hover crosshair
+  g.strokeStyle = css('--ink'); g.lineWidth = 1.5; g.beginPath(); g.moveTo(xOf(cursor, W), 0); g.lineTo(xOf(cursor, W), H - (ch.band ? 18 : MB)); g.stroke();
+  if (hoverT != null) { g.strokeStyle = css('--muted'); g.lineWidth = 1; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(xOf(hoverT, W), 0); g.lineTo(xOf(hoverT, W), H - (ch.band ? 18 : MB)); g.stroke(); g.setLineDash([]); }
+}
+function attachHover(cv, values) {
+  const tip = $('tip');
+  cv.addEventListener('pointermove', e => {
+    const r = cv.getBoundingClientRect(), t = Math.min(T1, Math.max(T0, tOf(e.clientX - r.left, r.width)));
+    hoverT = t;
+    tip.innerHTML = `<b>t = ${t.toFixed(2)} s</b><br>` + values(t).map(v => (v[1] ? `<span class="sw" style="background:var(${v[1]})"></span>` : '') +
+      `${esc(v[0])}: <b>${typeof v[2] === 'number' ? fmt(v[2], 2) : esc(v[2] ?? '–')}</b>`).join('<br>');
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth;
+    tip.style.left = (e.clientX + 14 + tw > innerWidth ? e.clientX - tw - 14 : e.clientX + 14) + 'px';
+    tip.style.top = (e.clientY + 12) + 'px';
+    requestDraw(false);
+  });
+  cv.addEventListener('pointerleave', () => { hoverT = null; tip.style.display = 'none'; requestDraw(false); });
+  cv.addEventListener('click', e => { const r = cv.getBoundingClientRect(); setCursor(tOf(e.clientX - r.left, r.width)); });
+}
+
+// ---------------------------------------------------------------- checks & logs
+(function checks() {
+  $('asserts').innerHTML = '<tr><th></th><th>Check</th><th>Result</th></tr>' + D.asserts.map(a =>
+    `<tr><td class="${a.passed ? 'pass' : 'fail'}" title="${a.passed ? 'pass' : 'fail'}" style="width:22px">${a.passed ? ICON.pass : ICON.fail}</td>` +
+    `<td class="mono">${esc(a.source.replace(/^assert /, ''))}</td><td>${a.passed ? 'pass' : '<b class="fail">fail</b>'}${a.detail ? ' · ' + esc(a.detail) : ''}</td></tr>`).join('');
+  $('asserts').querySelectorAll('svg').forEach(s => { s.style.width = '14px'; s.style.height = '14px'; });
+  if (D.warnings.length) $('warnings').innerHTML = `<h2 style="margin-top:14px">Hardware / simulator warnings</h2><ul class="warn">${D.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`;
+})();
+let logTab = 'events';
+function renderLog() {
+  const rows = logTab === 'events' ? D.events.map(e => [e[0], e[1], e[2]]) : D.console.map(c => [c[0], '', c[1]]);
+  $('log').innerHTML = rows.map(r => `<div data-t="${r[0]}"><span class="t">${(+r[0]).toFixed(2)}</span>${r[1] ? `<span class="k" style="${isBadEvent(r) ? 'color:var(--critical)' : ''}">${esc(r[1])}</span>` : ''}${esc(r[2])}</div>`).join('');
+}
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+  logTab = b.dataset.tab; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderLog();
+}));
+$('log').addEventListener('click', e => { const d = e.target.closest('div[data-t]'); if (d) setCursor(+d.dataset.t); });
+renderLog();
+
+// ---------------------------------------------------------------- playback
+function setCursor(t) { cursor = Math.min(T1, Math.max(T0, t)); requestDraw(true); }
+let pending = false, full = false;
+function requestDraw(all) { full = full || all; if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; draw(full); full = false; }); } }
+function draw(all = true) {
+  charts.forEach(drawChart);
+  if (all) {
+    drawMap(); drawADI(); drawReadout();
+    $('scrub').value = Math.round((cursor - T0) / (T1 - T0) * 1000);
+    $('tnow').textContent = cursor.toFixed(1) + ' s';
+    let near = null;
+    $('log').querySelectorAll('div[data-t]').forEach(d => { d.classList.remove('near'); if (+d.dataset.t <= cursor) near = d; });
+    if (near) near.classList.add('near');
+  }
+}
+$('scrub').addEventListener('input', e => setCursor(T0 + e.target.value / 1000 * (T1 - T0)));
+let lastFrame = 0;
+function tick(ts) {
+  if (!playing) return;
+  if (lastFrame) cursor += (ts - lastFrame) / 1000 * +$('speed').value;
+  lastFrame = ts;
+  if (cursor >= T1) { cursor = T1; togglePlay(); }
+  draw(true);
+  requestAnimationFrame(tick);
+}
+function togglePlay() {
+  playing = !playing; lastFrame = 0;
+  $('play').innerHTML = playing ? '&#10073;&#10073; Pause' : '&#9654; Play';
+  if (playing) { if (cursor >= T1) cursor = launch ? launch[0] : T0; requestAnimationFrame(tick); }
+}
+$('play').addEventListener('click', togglePlay);
+document.addEventListener('keydown', e => { if (e.code === 'Space' && e.target === document.body) { e.preventDefault(); togglePlay(); } });
+addEventListener('resize', () => requestDraw(true));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => requestDraw(true));
+// open on the whole flight; press Play to replay from the launch
+setCursor(T1);
+const launch = D.events.find(e => /hand launch/.test(e[2]));
+</script>
+</body>
+</html>

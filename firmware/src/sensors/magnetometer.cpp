@@ -18,7 +18,7 @@
 #define HMC5883L_REG_ID       0x0A
 
 // Scale factors
-#define QMC5883L_SCALE        30.0f  // LSB/Gauss
+#define QMC5883L_SCALE        3000.0f // LSB/Gauss at the 8 G range set in configure()
 #define HMC5883L_SCALE        1090.0f // LSB/Gauss at 8.1 gain
 
 Magnetometer::Magnetometer(uint8_t addr) : device_address(addr),
@@ -97,7 +97,11 @@ bool Magnetometer::begin() {
 bool Magnetometer::configure() {
     if (device_type == 0) {
         // QMC5883L configuration
-        // Control register: 0x01 = continuous mode, 50Hz, 2G range, 512 oversampling
+        // SET/RESET period register: datasheet recommends 0x01
+        if (!writeRegister(0x0B, 0x01)) {
+            return false;
+        }
+        // Control register 0x1D: OSR 512, 8 G range, 200 Hz, continuous mode
         if (!writeRegister(QMC5883L_REG_CONTROL, 0x1D)) {
             return false;
         }
@@ -171,9 +175,10 @@ bool Magnetometer::readRaw(int16_t &mx, int16_t &my, int16_t &mz) {
         if (!readRegisters(QMC5883L_REG_DATA, buffer, 6)) {
             return false;
         }
-        mx = (int16_t)((buffer[0] << 8) | buffer[1]);
-        my = (int16_t)((buffer[2] << 8) | buffer[3]);
-        mz = (int16_t)((buffer[4] << 8) | buffer[5]);
+        // QMC5883L data registers are little-endian: X_LSB, X_MSB, Y_LSB, Y_MSB, Z_LSB, Z_MSB
+        mx = (int16_t)((buffer[1] << 8) | buffer[0]);
+        my = (int16_t)((buffer[3] << 8) | buffer[2]);
+        mz = (int16_t)((buffer[5] << 8) | buffer[4]);
     } else {
         // HMC5883L
         if (!readRegisters(HMC5883L_REG_DATA, buffer, 6)) {

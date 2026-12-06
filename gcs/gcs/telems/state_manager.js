@@ -67,7 +67,8 @@ class StateManager {
     };
     this.state.heading = { heading: data.yaw };
     this.state.rcChannels = { channels: data.rcChannels };
-    this.state.flightMode = { mode: data.mode, armed: false };
+    this.state.flightMode = { mode: data.mode, armed: data.armed };
+    this.state.firmwareFlags = data.flags;
 
     this.lastUpdate = Date.now();
     this.notifyListeners(0x01);

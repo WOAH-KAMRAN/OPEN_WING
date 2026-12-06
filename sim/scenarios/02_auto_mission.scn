@@ -1,0 +1,29 @@
+name AUTO square mission in wind, then RTL
+description Upload a 4-waypoint square (300 m, 60 m above home) over the CLI, hand launch in FBWA, switch to AUTO from the CLI at 30 m. 5 m/s westerly wind and light turbulence. When the mission completes the firmware must switch to RTL and circle home.
+duration 260
+seed 2
+set gps_rate 5
+set wind 5 270
+set turbulence light
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 10   wp 300 0 60 ; wp 300 300 60 ; wp 0 300 60 ; wp 0 0 60
+at 11   cli WP LIST
+at 12   arm_gesture
+at 16   throttle 1750 over 1
+at 17.5 launch 11 8
+at 18   pitch 1650
+when alt > 30 : cli AUTO ; pitch 1500 ; mark climb-out done, engage AUTO
+
+assert log "Waypoint added" 10 11
+assert log "Mode -> AUTO (CLI)"
+assert eventually 20 120 wp >= 1
+assert eventually 20 160 wp >= 3
+assert log "AUTO: mission complete"
+assert eventually 60 220 mode == RTL
+assert always 30 end alt > 20
+assert eventually 40 120 alt > 52 and alt < 68
+assert always 45 110 alt > 50 and alt < 70
+assert eventually 150 255 circle_dist < 80 and mode == RTL
+assert always 22 end roll > -45 and roll < 45
+assert no_crash
