@@ -392,3 +392,18 @@ mission/home/circle/wind, `run` id = process start). ROS 2 Humble package `ros2_
 One command: `sim/tools/viz.sh [--jsbsim] [-r X] <scenario>`. colcon --symlink-install copies here -> rebuild after edits.
 Verified: topics/TF headless, RViz screenshot, overlapping runs (follows newest), in-house suite unchanged.
 FlightGear later: same stream or JSBSim <output type="FLIGHTGEAR">.
+
+## 15. QGC link, AHRS/wind estimator, turn anticipation (2026-12-07, committed)
+
+- dcd4737 sim `--mavlink` (UDP 14550, QGC auto-connects; sim injects a GCS heartbeat until QGC talks).
+- 6ceb4f1 WindEstimator (GPS-only KF on |V-W| = TAS) feeds AHRS airspeed + dV/dt compensation.
+  Roll error RMS in wind -25..55%; 09 loiter now 8/8 seeds (known_issue removed); Rascal no longer
+  crashes after launch.
+- 482d5a7 `MAV_GCS_COMPAT` (default 1): HEARTBEAT reports ArduPilot so QGC names the modes.
+- dcb7676 `sim/tools/fire_test.sh`: all scenarios live with RViz (port 14670) + QGC.
+- 58f9e4e Turn anticipation in L1 (air-frame arc + wind drift). Worst corner overshoot in 02 over
+  4 seeds: 119->38, 60->37, 59->42, 40->3 m.
+- Correction: TECS (`control/tecs.cpp`) is NOT used; nav altitude = AltitudeController.
+- knowledgebase.md: project explainer for the user.
+- Next candidates: L1 period / bank limit / loiter radius as params and retune (L1 period 12 s helped);
+  Rascal per-aircraft scenario thresholds; AVAILABLE_MODES for QGC; MANUAL_CONTROL / gamepad.

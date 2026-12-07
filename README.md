@@ -4,6 +4,8 @@
 </p>
 A modular, real-time flight controller firmware for ESP32 designed for fixed-wing aircraft.
 
+**New here? Start with [knowledgebase.md](knowledgebase.md)**: the whole project explained, with commands.
+
 ## Hardware Target
 
 - **MCU**: ESP32 (dual core, FreeRTOS)
