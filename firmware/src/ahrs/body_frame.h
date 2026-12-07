@@ -31,17 +31,22 @@ inline MPU6050Data imuToBody(const MPU6050Data &s) {
     return b;
 }
 
-// Centripetal compensation (sensor frame, call before the AHRS update).
+// Motion-acceleration compensation (sensor frame, call before the AHRS update).
 //
-// In a coordinated turn the accelerometer measures gravity PLUS the turn's centripetal
-// acceleration, so the vector it reports stays roughly along the body Z axis. A filter
-// that trusts it as "down" slowly levels its estimate while the aircraft is actually
-// banked (FBWA then over-banks and spirals). For forward speed V along X the turn
-// acceleration is omega x v = (0, wz*V, -wy*V); subtract it so the accelerometer
-// reference is gravity again. speed_ms: GPS ground speed (airspeed would be better).
-inline void removeCentripetal(MPU6050Data &s, float speed_ms) {
+// The accelerometer measures gravity PLUS the aircraft's own acceleration, and the AHRS
+// takes it as "down". Two parts matter in flight:
+//  - turns: the centripetal acceleration omega x v = (0, wz*V, -wy*V) for airspeed V along X.
+//    Uncorrected, the vector stays near body Z in a coordinated turn and the filter slowly
+//    levels its estimate while the aircraft is banked.
+//  - speed changes: dV/dt along X. Uncorrected, accelerating after launch reads as nose-up
+//    (0.3 g is 17 degrees) and FBWA pushes the nose into the ground.
+// speed_ms must be AIRSPEED (ground speed is wrong by the wind in turns); dvdt_mss the rate
+// of change of airspeed. Both come from WindEstimator.
+inline void compensateAcceleration(MPU6050Data &s, float speed_ms, float dvdt_mss) {
+    const float inv_g = 1.0f / 9.80665f;  // accel is in g
+    s.accel_x -= dvdt_mss * inv_g;
     if (speed_ms <= 0.0f) return;
-    const float k = speed_ms / 9.80665f;  // accel is in g
+    const float k = speed_ms * inv_g;
     s.accel_y -= s.gyro_z * k;
     s.accel_z += s.gyro_y * k;
 }

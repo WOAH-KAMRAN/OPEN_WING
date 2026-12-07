@@ -124,7 +124,7 @@ bool Simulation::configure(std::string &err) {
                "out_ail", "out_ele", "out_thr", "out_rud", "surf_ail", "surf_ele", "surf_rud", "motor",
                "rc1", "rc2", "rc3", "rc4", "rc5", "rc6", "mode", "armed", "flags", "wp", "gps_north", "gps_east",
                "home_north", "home_east", "wind_n", "wind_e", "bat_v", "bat_mah", "load_g", "fs_override",
-               "target_alt", "circle_dist"};
+               "target_alt", "circle_dist", "est_tas", "est_wind_n", "est_wind_e", "est_wind_ok", "ahrs_speed", "ahrs_dvdt"};
     return true;
 }
 
@@ -381,6 +381,8 @@ double Simulation::var(const std::string &n, bool &ok) {
     if (n == "target_alt") return targetAltitude();
     if (n == "rtl_state") return (int)rtl_mode.getState();
     if (n == "circle_dist") return circleDistance();
+    if (n == "est_tas") return wind_est.airspeed();
+    if (n == "est_wind_ok") return wind_est.valid();
     if (n == "mission_complete") return auto_mode.isMissionComplete();
     if (n == "telemetry_packets") return (double)radio.packets_ok;
     if (n == "gps_bytes") return (double)gps.bytes_delivered;
@@ -488,7 +490,9 @@ void Simulation::record() {
         (double)flight_control.getMode(), (double)flight_control.isArmed(), (double)firmwareFlags(),
         (double)navigation.getCurrentIndex(), g.fix_valid ? gn : NAN, g.fix_valid ? ge : NAN, h.set ? hn : NAN, h.set ? he : NAN,
         ac.wind.x, ac.wind.y, ac.bat_voltage, ac.bat_used_mah, -ac.specific_force.z / kG,
-        (double)flight_control.getFailsafeOverride(), targetAltitude(), circleDistance()};
+        (double)flight_control.getFailsafeOverride(), targetAltitude(), circleDistance(),
+        (double)wind_est.airspeed(), (double)wind_est.windN(), (double)wind_est.windE(), (double)wind_est.valid(),
+        (double)g_ahrs_speed.load(), (double)g_ahrs_dvdt.load()};
     rows.push_back(std::move(row));
 }
 

@@ -24,6 +24,7 @@
 #include "navigation/navigation.h"
 #include "navigation/rtl.h"
 #include "navigation/auto_mode.h"
+#include "navigation/wind_estimator.h"
 #include "navigation/loiter.h"
 #include "params/params.h"
 #include "comms/command_router.h"
@@ -111,7 +112,11 @@ std::atomic<bool> g_gps_valid{false};
 std::atomic<bool> g_gps_failsafe{false};
 std::atomic<bool> g_home_set{false};
 std::atomic<float> g_home_alt_msl{0.0f};
-std::atomic<float> g_ground_speed{0.0f};  // m/s, for AHRS centripetal compensation
+// AHRS acceleration compensation. Speed, m/s: estimated airspeed (WindEstimator) once
+// it has converged, ground speed before that, cruise speed without GPS.
+std::atomic<float> g_ahrs_speed{0.0f};
+std::atomic<float> g_ahrs_dvdt{0.0f};   // m/s^2, airspeed rate (forward acceleration)
+WindEstimator wind_est;   // medium-frequency task only (GPS block)
 std::atomic<int>  g_mode{MANUAL};         // mirror of the active mode for other tasks
 std::atomic<float> g_target_alt{0.0f};
 std::atomic<uint8_t> g_rtl_state{0};
@@ -247,7 +252,7 @@ void highFrequencyTask(void *parameter) {
 
         if (imu_ok) {
             MPU6050Data a = imu_data;
-            removeCentripetal(a, g_ground_speed);
+            compensateAcceleration(a, g_ahrs_speed, g_ahrs_dvdt);
             // Magnetometer fusion is off by default (AHRS_USE_MAG): an uncalibrated or
             // motor-disturbed compass tilts the attitude, and no controller needs heading.
             if (use_mag && g_mag_healthy) {
@@ -748,7 +753,16 @@ void mediumFrequencyTask(void *parameter) {
             if (valid) {
                 gps_last_valid_time = now;
                 gps_ever_valid = true;
-                g_ground_speed = g.ground_speed;
+                static uint32_t last_wind_ms = 0;
+                if (g_armed) {
+                    wind_est.update(g.ground_speed, g.course, last_wind_ms ? (now - last_wind_ms) * 1e-3f : 0.0f);
+                    last_wind_ms = now;
+                } else {
+                    last_wind_ms = 0;
+                    wind_est.clearSpeedRate();
+                }
+                g_ahrs_speed = wind_est.airspeedOr(g.ground_speed);
+                g_ahrs_dvdt = wind_est.speedRate();
             }
             withLock(nav_mutex, pdMS_TO_TICKS(2), [&] {
                 navigation.setGPSData(g);
@@ -765,8 +779,10 @@ void mediumFrequencyTask(void *parameter) {
 
         if (now - gps_last_valid_time > GPS_FAILSAFE_TIMEOUT_MS) {
             g_gps_valid = false;
-            // No speed measurement: assume cruise speed while armed (better than none in turns)
-            g_ground_speed = g_armed ? NAV_CRUISE_SPEED_MS : 0.0f;
+            // No speed measurement: last airspeed estimate, else cruise speed, while armed
+            g_ahrs_speed = g_armed ? wind_est.airspeedOr(NAV_CRUISE_SPEED_MS) : 0.0f;
+            g_ahrs_dvdt = 0.0f;
+            wind_est.clearSpeedRate();
             if (!g_gps_failsafe) {
                 g_gps_failsafe = true;
                 if (gps_ever_valid) LOG_CRIT("GPS FAILSAFE");

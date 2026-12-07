@@ -14,6 +14,7 @@
 #include "sensors/gps.h"
 #include "io/ibus.h"
 #include "control/altitude_controller.h"
+#include "navigation/wind_estimator.h"
 
 uint32_t g_sim_time_ms = 0;
 
@@ -371,6 +372,48 @@ static void test_pwm_math() {
     }
 }
 
+
+// Wind / airspeed from GPS velocity only: circle in wind, airspeed varying, GPS noise.
+static void test_wind_estimator() {
+    printf("wind estimator\n");
+    unsigned seed = 1;
+    auto noise = [&]() {  // ~N(0, 0.3) from a sum of uniforms
+        float s = 0;
+        for (int i = 0; i < 6; i++) { seed = seed * 1103515245u + 12345u; s += (float)((seed >> 8) & 0xFFFF) / 65536.0f - 0.5f; }
+        return s * 0.42f;
+    };
+    struct Case { float wn, we, tas; };
+    const Case cases[] = {{0, 5, 14}, {-6, -3, 16}, {0, 0, 13}};
+    for (const Case &c : cases) {
+        WindEstimator w;
+        float psi = 0.3f, t = 0;
+        // 20 s straight: course never changes, so the wind is not observable yet
+        for (int i = 0; i < 100; i++, t += 0.2f) {
+            float V = c.tas + 0.8f * sinf(t * 0.3f);
+            float vn = V * cosf(psi) + c.wn, ve = V * sinf(psi) + c.we;
+            w.update(sqrtf(vn * vn + ve * ve) + noise(), atan2f(ve, vn) * 57.29578f, 0.2f);
+        }
+        CHECK(!w.valid(), "straight flight must not validate (wind %.1f %.1f)", w.windN(), w.windE());
+        CHECK(w.airspeedOr(-1.0f) == -1.0f, "fallback used while not valid");
+        // two full circles at 0.3 rad/s
+        for (int i = 0; i < 210; i++, t += 0.2f) {
+            psi += 0.3f * 0.2f;
+            float V = c.tas + 0.8f * sinf(t * 0.3f);
+            float vn = V * cosf(psi) + c.wn, ve = V * sinf(psi) + c.we;
+            w.update(sqrtf(vn * vn + ve * ve) + noise(), atan2f(ve, vn) * 57.29578f, 0.2f);
+        }
+        float V = c.tas + 0.8f * sinf((t - 0.2f) * 0.3f);
+        CHECK(w.valid(), "valid after circling (wind %.1f %.1f)", w.windN(), w.windE());
+        CHECK(fabsf(w.windN() - c.wn) < 1.0f && fabsf(w.windE() - c.we) < 1.0f,
+              "wind %.2f %.2f, true %.1f %.1f", w.windN(), w.windE(), c.wn, c.we);
+        CHECK(fabsf(w.airspeed() - V) < 1.0f, "airspeed %.2f, true %.2f", w.airspeed(), V);
+    }
+    // the ground and the launch run are ignored
+    WindEstimator w;
+    for (int i = 0; i < 50; i++) w.update(2.0f, (float)(i * 7), 0.2f);
+    CHECK(!w.valid() && w.windN() == 0.0f && w.windE() == 0.0f, "slow samples ignored");
+}
+
 int main() {
     test_l1_signs();
     test_waypoint_capture();
@@ -381,6 +424,7 @@ int main() {
     test_ibus();
     test_altitude_controller();
     test_pwm_math();
+    test_wind_estimator();
     run_safety_tests();
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
