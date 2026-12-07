@@ -319,7 +319,7 @@ static void test_mavlink() {
     if (hb) {
         mavlink_heartbeat_t h;
         mavlink_msg_heartbeat_decode(hb, &h);
-        CHECK(h.autopilot == MAV_AUTOPILOT_GENERIC && h.type == MAV_TYPE_FIXED_WING, "identity %d %d", h.autopilot, h.type);
+        CHECK(h.autopilot == MAV_AUTOPILOT_ARDUPILOTMEGA && h.type == MAV_TYPE_FIXED_WING, "identity %d %d", h.autopilot, h.type);
         CHECK(h.custom_mode == 5, "FBWA -> ArduPlane mode 5, got %u", h.custom_mode);
         CHECK(h.base_mode & MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, "custom mode flag");
     }

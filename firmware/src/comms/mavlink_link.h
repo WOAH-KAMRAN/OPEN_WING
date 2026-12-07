@@ -1,6 +1,7 @@
 // MAVLink v2 link (common dialect), sharing one serial port with the text console.
 //
-// Identity: HEARTBEAT autopilot = MAV_AUTOPILOT_GENERIC, type = MAV_TYPE_FIXED_WING,
+// Identity: HEARTBEAT autopilot = MAV_AUTOPILOT_ARDUPILOTMEGA (param MAV_GCS_COMPAT = 1, so ground
+// stations name the modes; 0 = MAV_AUTOPILOT_GENERIC), type = MAV_TYPE_FIXED_WING,
 // custom_mode = ArduPlane mode numbers (MANUAL 0, STABILIZE 2, FBWA 5, AUTO 10, RTL 11,
 // LOITER 12) so QGroundControl, MAVROS and pymavlink show familiar mode numbers.
 //

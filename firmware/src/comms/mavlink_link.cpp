@@ -722,7 +722,11 @@ void MavlinkLink::sendHeartbeat() {
     uint8_t state = v.armed ? MAV_STATE_ACTIVE : MAV_STATE_STANDBY;
     if (v.armed && (v.rc_failsafe || v.batt_state == (uint8_t)BatteryState::BATT_CRITICAL || !v.imu_ok)) state = MAV_STATE_CRITICAL;
     mavlink_message_t out;
-    mavlink_msg_heartbeat_pack_chan(sysid_, compid_, kChan, &out, MAV_TYPE_FIXED_WING, MAV_AUTOPILOT_GENERIC, base,
+    // QGroundControl / Mission Planner only name the modes of autopilots they know. custom_mode
+    // already uses ArduPlane numbers, so MAV_GCS_COMPAT = 1 reports ArduPilot and the GCS shows
+    // and sets MANUAL/STABILIZE/FBWA/AUTO/RTL/LOITER (other ArduPlane modes are refused).
+    const uint8_t autopilot = params::getInt(P_MAV_GCS_COMPAT) ? MAV_AUTOPILOT_ARDUPILOTMEGA : MAV_AUTOPILOT_GENERIC;
+    mavlink_msg_heartbeat_pack_chan(sysid_, compid_, kChan, &out, MAV_TYPE_FIXED_WING, autopilot, base,
                                     mavModeFromFlightMode(v.mode), state);
     sendFinal(&out);
 }

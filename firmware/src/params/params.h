@@ -49,6 +49,7 @@
     X(RC_FS_VERIFIED,  0.0f,    0.0f,    1.0f,   PF_LOCK_ARMED) /* set when RX failsafe seen */ \
     /* System */                                                                            \
     X(SYSID_THISMAV,   1.0f,    1.0f,    250.0f, PF_REBOOT)                                 \
+    X(MAV_GCS_COMPAT,  1.0f,    0.0f,    1.0f,   0) /* 1: report ArduPilot (GCS mode names), 0: generic */ \
     X(WIFI_ENABLE,     1.0f,    0.0f,    1.0f,   PF_REBOOT) /* bench build only */
 
 enum ParamFlags : uint8_t {
