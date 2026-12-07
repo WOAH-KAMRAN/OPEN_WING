@@ -14,7 +14,6 @@ void AutoMode::enter(const GPSData &current, float current_alt) {
     mission_complete = false;
     desired_roll = 0.0f;
     l1.reset();
-    l1.setMaxRoll(NAV_MAX_ROLL_RAD);
 }
 
 void AutoMode::update(const GPSData &current, float current_alt,

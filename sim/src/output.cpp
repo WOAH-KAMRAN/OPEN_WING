@@ -61,7 +61,7 @@ static std::string buildJson(Simulation &sim) {
         sim.gps.origin.toNE(w.latitude, w.longitude, n, e);
         j << (i ? "," : "") << "[" << num(n, 1) << "," << num(e, 1) << "," << num(w.altitude, 1) << "]";
     }
-    j << "],\"loiter_radius\":" << num(LOITER_RADIUS_M, 1) << ",\"rtl_alt_min\":" << num(RTL_ALT_MIN_M, 1) << ",";
+    j << "],\"loiter_radius\":" << num(rtl_mode.getConfig().loiter_radius, 1) << ",\"rtl_alt_min\":" << num(rtl_mode.getConfig().alt_min, 1) << ",";
     j << "\"columns\":[";
     for (size_t i = 0; i < sim.columns.size(); i++) j << (i ? "," : "") << "\"" << sim.columns[i] << "\"";
     j << "],\"data\":[";

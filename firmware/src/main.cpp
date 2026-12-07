@@ -311,7 +311,19 @@ static void applyParams() {
         flight_control.setPitchRateGains(params::get(P_PTCH_RATE_P), params::get(P_PTCH_RATE_I), params::get(P_PTCH_RATE_D));
         flight_control.setRollAngleGains(params::get(P_RLL_ANG_P), params::get(P_RLL_ANG_I), params::get(P_RLL_ANG_D));
         flight_control.setPitchAngleGains(params::get(P_PTCH_ANG_P), params::get(P_PTCH_ANG_I), params::get(P_PTCH_ANG_D));
+        flight_control.setMaxRoll(params::get(P_ROLL_LIMIT_DEG) * (float)(M_PI / 180.0));
     });
+    // Navigation runs in this (medium) task, so no lock is needed for the nav modes.
+    L1Tuning l1t;
+    l1t.period = params::get(P_NAVL1_PERIOD);
+    l1t.damping = params::get(P_NAVL1_DAMPING);
+    l1t.xtrack_i = params::get(P_NAVL1_XTRACK_I);
+    l1t.max_roll = params::get(P_ROLL_LIMIT_DEG) * (float)(M_PI / 180.0);
+    l1t.reached_radius = params::get(P_WP_RADIUS);
+    auto_mode.setL1Tuning(l1t);
+    loiter_mode.setL1Tuning(l1t);
+    rtl_mode.setL1Tuning(l1t);
+    loiter_mode.setDefaultRadius(params::get(P_WP_LOITER_RAD));
     RtlConfig rc;
     rc.return_alt = params::get(P_RTL_ALT);
     rc.alt_min = params::get(P_RTL_ALT_MIN);
@@ -319,6 +331,7 @@ static void applyParams() {
     rc.land_sink = params::get(P_LAND_SINK);
     rc.flare_alt = params::get(P_LAND_FLARE_ALT);
     rc.flare_pitch = params::get(P_LAND_FLARE_PTCH);
+    rc.loiter_radius = params::get(P_WP_LOITER_RAD);
     rtl_mode.setConfig(rc);
     BatteryConfig bc;
     bc.monitor = params::getInt(P_BATT_MONITOR);

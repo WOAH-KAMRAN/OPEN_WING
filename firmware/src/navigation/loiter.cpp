@@ -2,7 +2,7 @@
 
 LoiterMode::LoiterMode()
     : center_lat(0.0), center_lon(0.0),
-      radius(LOITER_RADIUS_M), direction(LOITER_DIRECTION),
+      radius(LOITER_RADIUS_M), default_radius(LOITER_RADIUS_M), direction(LOITER_DIRECTION),
       target_alt(0.0f), desired_roll(0.0f) {
 }
 
@@ -10,11 +10,10 @@ void LoiterMode::enter(double lat, double lon, float altitude, float radius_m, i
     center_lat = lat;
     center_lon = lon;
     target_alt = altitude;
-    radius = radius_m;
+    radius = radius_m > 0.0f ? radius_m : default_radius;
     direction = dir;
     desired_roll = 0.0f;
     l1.reset();
-    l1.setMaxRoll(NAV_MAX_ROLL_RAD);
 }
 
 void LoiterMode::update(const GPSData &current, float groundspeed, float heading) {

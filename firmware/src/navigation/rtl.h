@@ -27,6 +27,7 @@ struct RtlConfig {
     float land_sink = 1.5f;        // m/s
     float flare_alt = 4.0f;        // m above home
     float flare_pitch = 0.05f;     // rad
+    float loiter_radius = RTL_LOITER_RADIUS_M;  // m
 };
 
 class RTLMode {
@@ -50,6 +51,7 @@ public:
 
     void setConfig(const RtlConfig &c) { cfg = c; }
     const RtlConfig &getConfig() const { return cfg; }
+    void setL1Tuning(const L1Tuning &t) { l1.setTuning(t); }
 
     // current_alt and altitudes are metres above home.
     void enter(const GPSData &current, float current_alt,

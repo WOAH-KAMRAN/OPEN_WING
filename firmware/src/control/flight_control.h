@@ -62,6 +62,8 @@ public:
     void setPitchRateGains(float kp, float ki, float kd);
     void setRollAngleGains(float kp, float ki, float kd);
     void setPitchAngleGains(float kp, float ki, float kd);
+    // Bank limit (rad) for the stick in FBWA/STABILIZE and for navigation setpoints.
+    void setMaxRoll(float rad) { max_roll_angle = rad; }
 
     const PID& getRollRatePID() const { return roll_rate_pid; }
     const PID& getPitchRatePID() const { return pitch_rate_pid; }

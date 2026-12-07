@@ -22,6 +22,7 @@ L1Controller::L1Controller()
       xtrack_i(0.0f),
       waypoint_reached(false),
       max_roll_angle(NAV_MAX_ROLL_RAD),
+      reached_radius(NAV_REACHED_RADIUS_M),
       has_next(false), next_lat(0.0), next_lon(0.0), turn_lead(0.0f),
       wind_valid(false), wind_n(0.0f), wind_e(0.0f), airspeed(0.0f) {
 }
@@ -124,7 +125,7 @@ void L1Controller::update(const GPSData &current,
     // Reached: inside the acceptance radius, within the turn lead of B along the track,
     // or past the "finish line" through B.
     const float along_left = ab_len - dot(P, ab_unit);
-    if (dist_to_target < NAV_REACHED_RADIUS_M ||
+    if (dist_to_target < reached_radius ||
         (ab_len > 1.0f && along_left < turn_lead) ||
         (ab_len > 1.0f && dot(P, ab_unit) > ab_len)) {
         waypoint_reached = true;

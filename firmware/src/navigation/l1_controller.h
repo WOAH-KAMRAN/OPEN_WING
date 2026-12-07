@@ -4,6 +4,16 @@
 #include <Arduino.h>
 #include "../sensors/gps.h"
 #include "nav_math.h"
+#include "../config/config.h"
+
+// Tunables (params NAVL1_PERIOD, NAVL1_DAMPING, NAVL1_XTRACK_I, ROLL_LIMIT_DEG, WP_RADIUS).
+struct L1Tuning {
+    float period = L1_PERIOD_DEFAULT;          // s
+    float damping = L1_DAMPING_DEFAULT;
+    float xtrack_i = L1_XTRACK_I_DEFAULT;
+    float max_roll = NAV_MAX_ROLL_RAD;         // rad
+    float reached_radius = NAV_REACHED_RADIUS_M; // m
+};
 
 // L1 lateral guidance (Park, Deyst & How, 2004).
 // Sign convention: positive desired roll = right bank = clockwise turn,
@@ -21,6 +31,7 @@ private:
     bool waypoint_reached;
 
     float max_roll_angle;
+    float reached_radius;
 
     // Turn anticipation: the waypoint after the target, if any (see setNextWaypoint).
     bool has_next;
@@ -66,6 +77,11 @@ public:
     void setPeriod(float period) { l1_period = period; }
     void setDamping(float damping) { l1_damping = damping; }
     void setMaxRoll(float max_roll) { max_roll_angle = max_roll; }
+    // Not touched by reset(): survives mode changes.
+    void setTuning(const L1Tuning &t) {
+        l1_period = t.period; l1_damping = t.damping; l1_xtrack_i_gain = t.xtrack_i;
+        max_roll_angle = t.max_roll; reached_radius = t.reached_radius;
+    }
     void reset();
 
     float getL1Dist() const { return l1_dist; }

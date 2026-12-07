@@ -13,6 +13,7 @@ private:
     L1Controller l1;
     double center_lat, center_lon;
     float radius;
+    float default_radius;   // WP_LOITER_RAD
     int direction;
     float target_alt;
     float desired_roll;
@@ -20,9 +21,13 @@ private:
 public:
     LoiterMode();
 
+    void setL1Tuning(const L1Tuning &t) { l1.setTuning(t); }
+    void setDefaultRadius(float r) { default_radius = r; }
+
     // Loiter around the given center (e.g. current position) at the given altitude.
+    // radius_m <= 0: the configured default radius.
     void enter(double lat, double lon, float altitude,
-               float radius_m = LOITER_RADIUS_M, int dir = LOITER_DIRECTION);
+               float radius_m = 0.0f, int dir = LOITER_DIRECTION);
     void update(const GPSData &current, float groundspeed, float heading);
 
     float getDesiredRoll() const { return desired_roll; }

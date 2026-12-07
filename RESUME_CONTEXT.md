@@ -407,3 +407,14 @@ FlightGear later: same stream or JSBSim <output type="FLIGHTGEAR">.
 - knowledgebase.md: project explainer for the user.
 - Next candidates: L1 period / bank limit / loiter radius as params and retune (L1 period 12 s helped);
   Rascal per-aircraft scenario thresholds; AVAILABLE_MODES for QGC; MANUAL_CONTROL / gamepad.
+
+## 16. Navigation tuning parameters (2026-12-07)
+
+- New params (42 total): NAVL1_PERIOD, NAVL1_DAMPING, NAVL1_XTRACK_I, ROLL_LIMIT_DEG, WP_RADIUS, WP_LOITER_RAD.
+  Defaults equal the old config.h #defines, so behaviour is unchanged until someone tunes.
+- `L1Tuning` struct + `L1Controller::setTuning` (not cleared by reset). applyParams() in main.cpp pushes it to
+  auto/loiter/rtl modes (all in the medium task) and the bank limit to FlightControl::setMaxRoll (it also scales
+  the FBWA stick). LoiterMode::enter radius 0 = configured; RtlConfig::loiter_radius.
+- Sim summary.json loiter_radius / rtl_alt_min and the RViz circle now read the configured values.
+- Sim, scenario 02 worst overshoot per corner: default 49/3/4 m, period 12 → 41/4/2, bank 40° → 41/15/10.
+- Branch pushed over SSH (the https remote has no credentials here): git push git@github.com:WOAH-KAMRAN/OPEN_WING.git

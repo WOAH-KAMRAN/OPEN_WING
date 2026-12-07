@@ -475,6 +475,59 @@ static void test_turn_anticipation() {
     printf("  square in 5 m/s wind: overshoot %.1f m -> %.1f m\n", late, early);
 }
 
+static void test_l1_tuning() {
+    printf("L1 tuning (params)\n");
+    double bl, bo;
+    latlon(500, 0, bl, bo);
+    // WP_RADIUS: 70 m short of the waypoint, on track.
+    {
+        Plane p{430, 0, 0};
+        GPSData g = p.gps();
+        L1Controller a, b;
+        L1Tuning t;
+        t.reached_radius = 80.0f;
+        b.setTuning(t);
+        a.update(g, LAT0, LON0, bl, bo, 15.0f, 0.0f, DT);
+        b.update(g, LAT0, LON0, bl, bo, 15.0f, 0.0f, DT);
+        CHECK(!a.isWaypointReached(), "default 30 m radius should not capture at 70 m");
+        CHECK(b.isWaypointReached(), "80 m radius should capture at 70 m");
+    }
+    // ROLL_LIMIT_DEG: far off track heading away, the command saturates at the limit.
+    {
+        Plane p{0, 200, (float)M_PI / 2};
+        GPSData g = p.gps();
+        L1Controller l1;
+        L1Tuning t;
+        t.max_roll = 20.0f * (float)M_PI / 180.0f;
+        l1.setTuning(t);
+        l1.reset();  // tuning must survive reset (mode entry)
+        l1.update(g, LAT0, LON0, bl, bo, g.ground_speed, g.course, DT);
+        CHECK(fabsf(fabsf(l1.getDesiredRoll()) - t.max_roll) < 1e-4f, "roll %.3f, limit %.3f", l1.getDesiredRoll(), t.max_roll);
+    }
+    // NAVL1_PERIOD: a shorter period corrects the same small offset harder.
+    {
+        Plane p{100, 20, 0};
+        GPSData g = p.gps();
+        L1Controller slow, fast;
+        L1Tuning t;
+        t.period = 12.0f;
+        fast.setTuning(t);
+        slow.update(g, LAT0, LON0, bl, bo, g.ground_speed, g.course, DT);
+        fast.update(g, LAT0, LON0, bl, bo, g.ground_speed, g.course, DT);
+        CHECK(fabsf(fast.getDesiredRoll()) > 1.3f * fabsf(slow.getDesiredRoll()),
+              "period 12 roll %.3f vs 17 roll %.3f", fast.getDesiredRoll(), slow.getDesiredRoll());
+    }
+    // WP_LOITER_RAD: LoiterMode uses the configured radius unless given one.
+    {
+        LoiterMode lm;
+        lm.setDefaultRadius(100.0f);
+        lm.enter(LAT0, LON0, 50.0f);
+        CHECK(fabsf(lm.getRadius() - 100.0f) < 1e-3f, "loiter radius %.1f", lm.getRadius());
+        lm.enter(LAT0, LON0, 50.0f, 70.0f);
+        CHECK(fabsf(lm.getRadius() - 70.0f) < 1e-3f, "explicit loiter radius %.1f", lm.getRadius());
+    }
+}
+
 int main() {
     test_l1_signs();
     test_waypoint_capture();
@@ -487,6 +540,7 @@ int main() {
     test_pwm_math();
     test_wind_estimator();
     test_turn_anticipation();
+    test_l1_tuning();
     run_safety_tests();
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

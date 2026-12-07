@@ -37,6 +37,13 @@
     X(BATT_CRT_CELL,   3.3f,    2.8f,    3.9f,   0)                                         \
     X(BATT_FS_LOW_ACT, 1.0f,    0.0f,    1.0f,   0) /* 0 warn, 1 RTL */                     \
     X(BATT_FS_CRT_ACT, 1.0f,    0.0f,    1.0f,   0) /* 0 warn, 1 RTL and land at home */    \
+    /* Navigation (L1 guidance, bank limit) */                                              \
+    X(NAVL1_PERIOD,    17.0f,   5.0f,    40.0f,  0) /* s: lower = tighter tracking, too low weaves */ \
+    X(NAVL1_DAMPING,   0.75f,   0.6f,    1.0f,   0)                                         \
+    X(NAVL1_XTRACK_I,  0.02f,   0.0f,    0.1f,   0) /* cross-track integrator (straight legs) */ \
+    X(ROLL_LIMIT_DEG,  30.0f,   15.0f,   50.0f,  0) /* bank limit: FBWA/STABILIZE stick and nav */ \
+    X(WP_RADIUS,       30.0f,   5.0f,    200.0f, 0) /* m: waypoint acceptance radius */     \
+    X(WP_LOITER_RAD,   60.0f,   20.0f,   500.0f, 0) /* m: LOITER and RTL circle radius */   \
     /* Return to launch and landing */                                                      \
     X(RTL_ALT,         50.0f,   20.0f,   300.0f, 0) /* m above home */                      \
     X(RTL_ALT_MIN,     30.0f,   15.0f,   300.0f, 0) /* loiter altitude over home */         \

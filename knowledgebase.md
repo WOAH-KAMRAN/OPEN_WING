@@ -142,7 +142,7 @@ PWM to servos (throttle slewed: 0→100% in 0.8 s)
 
 ```
 AUTO / RTL / LOITER (50 Hz)
-  L1 guidance:  position vs. track line (or circle) ─► desired bank angle  (max 30°)
+  L1 guidance:  position vs. track line (or circle) ─► desired bank angle  (max ROLL_LIMIT_DEG, 30°)
   Altitude:     altitude error ─► climb-rate demand ─► pitch + throttle  (AltitudeController)
         └────────── both feed the same attitude loops as FBWA ──────────┘
 ```
@@ -188,11 +188,25 @@ until you *move* the switch.
 ### 4.8 Parameters
 
 These are defined in `firmware/src/params/params.h`, saved in flash (NVS), and editable from QGC, the CLI
-(`PARAM SET name value`) or MAVROS. There are 36: PID gains, AHRS trims, battery setup, RTL/landing,
-arming, system. Some can't change while armed (`PF_LOCK_ARMED`) or need a reboot (`PF_REBOOT`).
+(`PARAM SET name value`) or MAVROS. There are 42: PID gains, AHRS trims, battery setup, navigation,
+RTL/landing, arming, system. Some can't change while armed (`PF_LOCK_ARMED`) or need a reboot (`PF_REBOOT`).
 Notable ones: `MAV_GCS_COMPAT` (report as ArduPilot so QGC names the modes), `RTL_AUTOLAND`,
 `BATT_*`, `RC_FS_VERIFIED`.
-Not parameters yet (still `#define` in `config.h`): L1 period/damping, bank limit, loiter radius.
+
+Navigation tuning (ArduPilot names, so QGC shows its descriptions; all can change in flight):
+
+| Param | Default | What it does |
+|---|---|---|
+| `NAVL1_PERIOD` | 17 s | How quickly L1 corrects onto the track. Lower = tighter, but too low weaves. Retune per airframe, 1–2 s at a time. |
+| `NAVL1_DAMPING` | 0.75 | Damping of the track capture. Raise it if the plane overshoots the line. |
+| `NAVL1_XTRACK_I` | 0.02 | Integrator that removes steady cross-track error on straight legs (e.g. crosswind). |
+| `ROLL_LIMIT_DEG` | 30° | Bank limit for both the stick in FBWA/STABILIZE and navigation. Turn anticipation plans at 80% of it. |
+| `WP_RADIUS` | 30 m | Waypoint counts as reached inside this radius (turn anticipation usually switches earlier). |
+| `WP_LOITER_RAD` | 60 m | Circle radius for LOITER and RTL. Keep it above the turn radius V²/(g·tan(bank)): about 40 m at 15 m/s and 30°. |
+
+In the simulated square mission, period 12 s cut the first-corner overshoot from 49 to 41 m. A 40° bank limit
+also helped the first corner, but made the later corners worse (3 → 15 m), so the defaults stay until the real
+airframe is tuned.
 
 ### 4.9 Talking to the aircraft
 
@@ -254,7 +268,7 @@ the air heading that holds this leg to the one that holds the next, **plus the w
 The switch happens when the remaining distance equals the lead that ends the turn exactly on the next leg.
 In the simulated square mission, the worst overshoot fell from 119 to 38, 60 to 37, 59 to 42 and
 40 to 3 m (four seeds). In the idealised unit test it fell from 40.7 to 5.8 m. The remaining error comes
-from roll dynamics, L1's slow 17 s period, and the wind not being known yet at the first corners.
+from roll dynamics, L1's slow 17 s period (`NAVL1_PERIOD`), and the wind not being known yet at the first corners.
 
 ---
 
@@ -386,8 +400,7 @@ pio run -t upload                                   # flash
 |---|---|---|
 | Not flown on hardware | Everything is simulation-verified only | Bench tests → HIL → ground tests → flights (section 10) |
 | First turn in wind before the wind estimate is trusted | AHRS uses ground speed; roll error up to about 14° in that turn | Accept, or use a pitot tube |
-| Corner overshoot 20–40 m in wind remains | L1 period 17 s and 30° bank limit are conservative | Make L1/bank limits parameters, retune (period 12 s helped in tests) |
-| L1, bank limit, loiter radius are `#define`s | Can't tune from QGC | Turn them into parameters |
+| Corner overshoot 20–40 m in wind remains | L1 period 17 s and 30° bank limit are conservative | Retune `NAVL1_PERIOD` / `ROLL_LIMIT_DEG` on the real airframe (period 12 s helped in sim) |
 | No joystick / `MANUAL_CONTROL` | QGC's virtual joystick doesn't fly the plane; interactive flying means typing | Gamepad in the sim, or `MANUAL_CONTROL` in the firmware |
 | QGC lists all ArduPlane modes; may warn about the version | Cosmetic; unsupported modes are refused | Optional: AVAILABLE_MODES |
 | Rascal scenario thresholds | Tuned for the trainer | Per-aircraft thresholds or scenario variants |

@@ -105,7 +105,7 @@ std::string vizJson(Simulation &sim) {
     j.raw("waypoints", wps + "]");
     j.num("wp_index", navigation.getCurrentIndex());
     if (m == LOITER || m == RTL) {
-        double n = hn, e = he, rad = RTL_LOITER_RADIUS_M;
+        double n = hn, e = he, rad = rtl_mode.getConfig().loiter_radius;
         if (m == LOITER) { sim.gps.origin.toNE(loiter_mode.getCenterLat(), loiter_mode.getCenterLon(), n, e); rad = loiter_mode.getRadius(); }
         char b[96]; snprintf(b, sizeof b, "[%.2f,%.2f,%.1f]", n, e, rad);
         j.raw("circle", b);
