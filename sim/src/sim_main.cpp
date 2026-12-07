@@ -19,6 +19,7 @@
 #include "output.h"
 #include "simulation.h"
 #include "ws_bridge.h"
+#include "viz_out.h"
 
 static void usage() {
     printf(
@@ -33,6 +34,7 @@ static void usage() {
         "  -r, --realtime [X]   run at X times wall-clock speed (default 1)\n"
         "  -i, --interactive    real-time, read commands from stdin (implies -r)\n"
         "      --ws PORT        serve telemetry to the GCS on ws://localhost:PORT\n"
+        "      --viz [HOST:]PORT  stream live state as JSON over UDP (RViz2: ros2_ws/src/openwing_viz)\n"
         "      --nvs FILE       persist the simulated flash (NVS) in FILE\n"
         "      --no-report      skip report.html\n"
         "      --set \"K V\"      extra scenario setting, e.g. --set \"fdm jsbsim\" --set \"aircraft rascal110\"\n"
@@ -58,6 +60,7 @@ int main(int argc, char **argv) {
     double duration = -1, rt_factor = 0;
     bool verbose = false, quiet = false, interactive = false, report = true;
     int ws_port = 0;
+    std::string viz_spec;
     std::vector<std::string> extra_settings;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -76,6 +79,7 @@ int main(int argc, char **argv) {
         }
         else if (a == "-i" || a == "--interactive") { interactive = true; if (rt_factor == 0) rt_factor = 1.0; }
         else if (a == "--ws") ws_port = atoi(next("--ws").c_str());
+        else if (a == "--viz") viz_spec = next("--viz");
         else if (a == "--nvs") nvs = next("--nvs");
         else if (a == "--no-report") report = false;
         else if (a == "--set") extra_settings.push_back(next("--set"));
@@ -109,6 +113,13 @@ int main(int argc, char **argv) {
     if (!sim.configure(err)) { fprintf(stderr, "scenario error: %s\n", err.c_str()); return 2; }
     sim.attachHardware();
 
+    VizUdp viz;
+    if (!viz_spec.empty()) {
+        if (!viz.start(viz_spec, err)) { fprintf(stderr, "--viz: %s\n", err.c_str()); return 2; }
+        printf("Visualisation stream: UDP %s (JSON, one datagram per log row)\n", viz_spec.c_str());
+        if (rt_factor <= 0) printf("  tip: add -r to watch in real time\n");
+    }
+    size_t viz_rows = 0;
     WsBridge ws;
     if (ws_port > 0) {
         if (!ws.start(ws_port, err)) { fprintf(stderr, "websocket: %s\n", err.c_str()); return 2; }
@@ -164,6 +175,7 @@ int main(int argc, char **argv) {
             fflush(stdout);
         }
         if (ws_port > 0) ws.poll();
+        if (viz.active() && sim.rows.size() != viz_rows) { viz_rows = sim.rows.size(); viz.send(vizJson(sim)); }
     }
     sim.finish();
 

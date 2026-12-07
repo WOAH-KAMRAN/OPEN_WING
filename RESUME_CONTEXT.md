@@ -382,3 +382,13 @@ acceleration ~3 m/s^2 -> est pitch +13 deg while true pitch falls -> FBWA pushes
 fails: scenario assumptions tuned to the trainer (MANUAL neutral-stick trim in 08/11, landing in 13, climb windows).
 Open decision: add acceleration compensation to the AHRS (GPS-velocity-derivative like ArduPilot DCM, or
 groundspeed x body rates centripetal + dV/dt), then re-run Rascal; per-aircraft scenario trims.
+
+## 14. RViz2 visualisation (2026-12-07, uncommitted)
+
+`openwing_sim --viz [HOST:]PORT` streams JSON state over UDP (sim/src/viz_out.*; truth + firmware estimate +
+mission/home/circle/wind, `run` id = process start). ROS 2 Humble package `ros2_ws/src/openwing_viz`
+(ament_python): `sim_bridge` node -> TF map->ow/truth, map->ow/estimate (ENU/FLU), /openwing/markers,
+/openwing/path_truth, /openwing/path_gps; `sim_viz.launch.py` (+ rviz/openwing.rviz, closing RViz ends launch).
+One command: `sim/tools/viz.sh [--jsbsim] [-r X] <scenario>`. colcon --symlink-install copies here -> rebuild after edits.
+Verified: topics/TF headless, RViz screenshot, overlapping runs (follows newest), in-house suite unchanged.
+FlightGear later: same stream or JSBSim <output type="FLIGHTGEAR">.

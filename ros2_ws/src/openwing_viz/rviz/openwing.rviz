@@ -1,0 +1,116 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+    Help Height: 0
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Ground 10 m
+      Enabled: true
+      Reference Frame: map
+      Plane: XY
+      Plane Cell Count: 100
+      Cell Size: 10
+      Line Style:
+        Line Width: 0.03
+        Value: Lines
+      Color: 120; 120; 120
+      Alpha: 0.5
+      Normal Cell Count: 0
+      Offset: {X: 0, Y: 0, Z: 0}
+    - Class: rviz_default_plugins/MarkerArray
+      Name: OpenWing
+      Enabled: true
+      Topic:
+        Value: /openwing/markers
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces: ~
+    - Class: rviz_default_plugins/Path
+      Name: True path
+      Enabled: true
+      Topic:
+        Value: /openwing/path_truth
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Line Style: Billboards
+      Line Width: 0.4
+      Color: 230; 230; 240
+      Alpha: 0.9
+      Buffer Length: 1
+      Pose Style: None
+    - Class: rviz_default_plugins/Path
+      Name: GPS path (firmware)
+      Enabled: true
+      Topic:
+        Value: /openwing/path_gps
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Line Style: Lines
+      Line Width: 0.1
+      Color: 255; 140; 25
+      Alpha: 0.8
+      Buffer Length: 1
+      Pose Style: None
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+      Show Arrows: true
+      Show Axes: true
+      Show Names: true
+      Marker Scale: 5
+  Enabled: true
+  Global Options:
+    Background Color: 30; 34; 42
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/Measure
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/ThirdPersonFollower
+      Name: Follow aircraft
+      Target Frame: ow/truth
+      Distance: 28
+      Focal Point: {X: 0, Y: 0, Z: 0}
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05
+      Near Clip Distance: 0.1
+      Pitch: 0.35
+      Yaw: 3.6
+      Value: ThirdPersonFollower (rviz_default_plugins)
+    Saved:
+      - Class: rviz_default_plugins/Orbit
+        Name: Overview (map)
+        Target Frame: map
+        Distance: 700
+        Focal Point: {X: 150, Y: 150, Z: 0}
+        Pitch: 0.9
+        Yaw: 3.9
+        Value: Orbit (rviz_default_plugins)
+Window Geometry:
+  Height: 900
+  Width: 1500
+  Displays:
+    collapsed: false
+  Views:
+    collapsed: true
