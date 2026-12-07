@@ -9,7 +9,8 @@ const double kP0C = 1.0e5;         // initial variance of c
 const double kQWind = 0.01;        // wind random walk, (m/s)^2 per s
 const double kQC = 400.0;          // c random walk per s (TAS 15 m/s changing ~0.7 m/s per s)
 const double kSigmaGs = 0.5;       // m/s, ground-speed noise incl. turbulence
-const double kValidVar = 1.0;      // wind variance below which the estimate is trusted
+const double kValidVar = 1.0;      // wind variance below which the estimate is trusted (AHRS)
+const double kNavVar = 4.0;        // looser, for turn planning
 const double kMaxWind = 20.0;      // m/s, sanity limits
 const double kMinTas = 5.0, kMaxTas = 40.0;
 const float kRateTau = 0.4f;         // s, smoothing of the speed rate
@@ -28,6 +29,7 @@ void WindEstimator::reset() {
     P_[2][2] = kP0C;
     tas_ = NAV_CRUISE_SPEED_MS;
     valid_ = false;
+    nav_ok_ = false;
     samples_ = 0;
     have_prev_ = false;
     prev_from_tas_ = false;
@@ -96,4 +98,6 @@ void WindEstimator::updateEstimate(float gs, float course_deg, float dt) {
     if (!sane && settled) { reset(); return; }  // converged to nonsense: start over
     if (sane) tas_ = (float)tas;
     valid_ = sane && settled && P_[0][0] > 0.0 && P_[1][1] > 0.0;
+    nav_ok_ = sane && samples_ >= 10 && P_[0][0] > 0.0 && P_[1][1] > 0.0 &&
+              P_[0][0] < kNavVar && P_[1][1] < kNavVar;
 }

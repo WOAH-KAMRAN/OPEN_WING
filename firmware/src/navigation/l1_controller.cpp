@@ -21,7 +21,9 @@ L1Controller::L1Controller()
       cross_track_error(0.0f),
       xtrack_i(0.0f),
       waypoint_reached(false),
-      max_roll_angle(NAV_MAX_ROLL_RAD) {
+      max_roll_angle(NAV_MAX_ROLL_RAD),
+      has_next(false), next_lat(0.0), next_lon(0.0), turn_lead(0.0f),
+      wind_valid(false), wind_n(0.0f), wind_e(0.0f), airspeed(0.0f) {
 }
 
 void L1Controller::reset() {
@@ -29,10 +31,54 @@ void L1Controller::reset() {
     cross_track_error = 0.0f;
     xtrack_i = 0.0f;
     waypoint_reached = false;
+    has_next = false;
+    turn_lead = 0.0f;
 }
 
 void L1Controller::setRollFromLatAcc(float lat_acc) {
     desired_roll = clampf(atanf(lat_acc / GRAVITY_MSS), -max_roll_angle, max_roll_angle);
+}
+
+// Distance before the corner B at which to start turning from track u1 onto track u2.
+//
+// Model: a coordinated turn is a circle in the AIR, radius R = TAS^2 / (g tan(bank)), from the
+// air heading that holds track u1 to the one that holds u2, while the air mass drifts with the
+// wind for the turn time T. Ground displacement over the turn: D = arc + W T. Starting at
+// S = B - L u1, the turn ends on the new track when cross(u2, D - L u1) = 0, so
+// L = cross(u2, D) / cross(u2, u1). Without a wind estimate: W = 0, TAS = ground speed.
+float L1Controller::turnLead(Vec2 u1, Vec2 u2, float groundspeed) const {
+    const float s12 = cross(u2, u1);
+    if (fabsf(s12) < 0.05f) return 0.0f;  // straight on (or a U-turn: handled by the finish line)
+
+    float tas = groundspeed, wn = 0.0f, we = 0.0f;
+    if (wind_valid && airspeed > 1.0f) { tas = airspeed; wn = wind_n; we = wind_e; }
+
+    // Air velocity holding a track u: ground speed g along u with |g u - W| = TAS.
+    auto airHeading = [&](Vec2 u, float &psi) -> bool {
+        float w_along = wn * u.n + we * u.e;
+        float w_cross = wn * u.e - we * u.n;
+        float a2 = tas * tas - w_cross * w_cross;
+        if (a2 <= 0.0f) return false;  // wind stronger than the airspeed across this track
+        float g = w_along + sqrtf(a2);
+        psi = atan2f(g * u.e - we, g * u.n - wn);
+        return true;
+    };
+    float psi1, psi2;
+    if (!airHeading(u1, psi1) || !airHeading(u2, psi2)) return 0.0f;
+    float dpsi = psi2 - psi1;
+    while (dpsi > (float)M_PI) dpsi -= 2.0f * (float)M_PI;
+    while (dpsi < -(float)M_PI) dpsi += 2.0f * (float)M_PI;
+
+    // Plan at 80% of the bank limit: margin for gusts and the time it takes to roll in.
+    const float bank = 0.8f * max_roll_angle;
+    const float R = tas * tas / (GRAVITY_MSS * tanf(bank));
+    const float omega = GRAVITY_MSS * tanf(bank) / tas;
+    const float T = fabsf(dpsi) / omega;
+    const float sgn = dpsi >= 0.0f ? 1.0f : -1.0f;
+    Vec2 D = {sgn * R * (sinf(psi2) - sinf(psi1)) + wn * T,
+              sgn * R * (cosf(psi1) - cosf(psi2)) + we * T};
+    float L = cross(u2, D) / s12;
+    return L > 0.0f ? L : 0.0f;
 }
 
 void L1Controller::update(const GPSData &current,
@@ -57,8 +103,29 @@ void L1Controller::update(const GPSData &current,
         ab_unit = {1.0f, 0.0f};
     }
 
-    // Reached: inside the acceptance radius, or past the "finish line" through B.
+    // Turn anticipation: start the turn onto the next leg early enough not to overshoot it.
+    turn_lead = 0.0f;
+    if (has_next && ab_len > 1.0f && groundspeed > 1.0f) {
+        Vec2 C = nav_math::offsetNE(prev_lat, prev_lon, next_lat, next_lon);
+        Vec2 BC = {C.n - B.n, C.e - B.e};
+        float bc_len = length(BC);
+        if (bc_len > 1.0f) {
+            Vec2 u1 = ab_unit, u2 = {BC.n / bc_len, BC.e / bc_len};
+            turn_lead = turnLead(u1, u2, groundspeed);
+            float turn = fabsf(atan2f(cross(u1, u2), dot(u1, u2)));
+            if (turn > 2.0f) {  // sharp turn: keep the switch point within L1 of B (see "behind A")
+                float l1_now = fmaxf((1.0f / (float)M_PI) * l1_damping * l1_period * groundspeed, L1_DIST_MIN);
+                turn_lead = fminf(turn_lead, l1_now);
+            }
+            turn_lead = fminf(turn_lead, 0.5f * fminf(ab_len, bc_len));
+        }
+    }
+
+    // Reached: inside the acceptance radius, within the turn lead of B along the track,
+    // or past the "finish line" through B.
+    const float along_left = ab_len - dot(P, ab_unit);
     if (dist_to_target < NAV_REACHED_RADIUS_M ||
+        (ab_len > 1.0f && along_left < turn_lead) ||
         (ab_len > 1.0f && dot(P, ab_unit) > ab_len)) {
         waypoint_reached = true;
         desired_roll = 0.0f;

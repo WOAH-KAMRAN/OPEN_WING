@@ -22,7 +22,15 @@ private:
 
     float max_roll_angle;
 
+    // Turn anticipation: the waypoint after the target, if any (see setNextWaypoint).
+    bool has_next;
+    double next_lat, next_lon;
+    float turn_lead;
+    bool wind_valid;
+    float wind_n, wind_e, airspeed;
+
     void setRollFromLatAcc(float lat_acc);
+    float turnLead(nav_math::Vec2 u1, nav_math::Vec2 u2, float groundspeed) const;
 
 public:
     L1Controller();
@@ -32,6 +40,18 @@ public:
                 double prev_lat, double prev_lon,
                 double target_lat, double target_lon,
                 float groundspeed, float heading_deg, float dt);
+
+    // Turn anticipation. With the waypoint after the target known, the target counts as
+    // reached once the distance left along the track is less than the distance the turn
+    // needs, R * tan(turn angle / 2), R = V^2 / (g tan(bank)), capped at the L1 distance.
+    // Without it the turn only starts at the acceptance radius and overshoots the next leg.
+    // Call before update(); cleared by reset().
+    void setNextWaypoint(double lat, double lon) { has_next = true; next_lat = lat; next_lon = lon; }
+    void clearNextWaypoint() { has_next = false; }
+    // Wind and airspeed (WindEstimator): the turn is sized for the ground speed on the
+    // next leg, which differs from the current one in wind. Without it: current ground speed.
+    void setWind(bool valid, float wn, float we, float tas) { wind_valid = valid; wind_n = wn; wind_e = we; airspeed = tas; }
+    float getTurnLead() const { return turn_lead; }
 
     // Circle (center, radius). direction: 1 = clockwise, -1 = counter-clockwise.
     void updateLoiter(const GPSData &current,

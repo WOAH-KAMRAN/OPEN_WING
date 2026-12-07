@@ -23,6 +23,9 @@ public:
     void update(float ground_speed, float course_deg, float dt);
 
     bool valid() const { return valid_; }
+    // Looser test for navigation (turn planning): a wind error there only changes how early a
+    // turn starts. Wind standard deviation below about 2 m/s, sane, after a few samples.
+    bool usableForNav() const { return valid_ || (nav_ok_); }
     float windN() const { return (float)th_[0]; }
     float windE() const { return (float)th_[1]; }
     float airspeed() const { return tas_; }   // |V - W| at the last GPS sample
@@ -43,6 +46,7 @@ private:
     float tas_;
     bool valid_;
     int samples_;
+    bool nav_ok_ = false;
     // speed-rate state
     bool have_prev_;
     bool prev_from_tas_;

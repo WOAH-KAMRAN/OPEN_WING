@@ -27,6 +27,8 @@ public:
     void update(const GPSData &current, float current_alt,
                 float groundspeed, float heading, float dt);
 
+    void setWind(bool valid, float wn, float we, float tas) { l1.setWind(valid, wn, we, tas); }
+    float getTurnLead() const { return l1.getTurnLead(); }
     float getDesiredRoll() const { return desired_roll; }
     float getTargetAltitude() const { return target_alt; }
     bool isMissionComplete() const { return mission_complete; }

@@ -414,6 +414,67 @@ static void test_wind_estimator() {
     CHECK(!w.valid() && w.windN() == 0.0f && w.windE() == 0.0f, "slow samples ignored");
 }
 
+// Turn anticipation: the lead distance matches the geometry, and a square mission in wind
+// overshoots the next leg far less than switching at the acceptance radius.
+static void test_turn_anticipation() {
+    printf("turn anticipation\n");
+    // Calm, 90 deg right turn at 15 m/s: lead = turn radius at 80% of the bank limit.
+    {
+        L1Controller l1;
+        double alat, alon, blat, blon, clat, clon;
+        latlon(0, 0, alat, alon); latlon(400, 0, blat, blon); latlon(400, 400, clat, clon);
+        Plane p{100, 0, 0.0f};
+        l1.setNextWaypoint(clat, clon);
+        l1.update(p.gps(), alat, alon, blat, blon, 15.0f, 0.0f, DT);
+        float R = 15.0f * 15.0f / (9.80665f * tanf(0.8f * NAV_MAX_ROLL_RAD));
+        CHECK(fabsf(l1.getTurnLead() - R) < 0.5f, "lead %.1f, expected R %.1f", l1.getTurnLead(), R);
+        // 45 deg turn: R tan(22.5 deg)
+        latlon(800, 400, clat, clon);
+        l1.setNextWaypoint(clat, clon);
+        l1.update(p.gps(), alat, alon, blat, blon, 15.0f, 0.0f, DT);
+        CHECK(fabsf(l1.getTurnLead() - R * tanf(0.3927f)) < 0.5f, "45 deg lead %.1f", l1.getTurnLead());
+        // Turning off a downwind leg needs more room than in calm air (the air drifts on).
+        latlon(400, 400, clat, clon);
+        l1.setNextWaypoint(clat, clon);
+        l1.setWind(true, 6.0f, 0.0f, 15.0f);  // wind blowing north, along the first leg
+        l1.update(p.gps(), alat, alon, blat, blon, 21.0f, 0.0f, DT);
+        CHECK(l1.getTurnLead() > R + 15.0f, "downwind lead %.1f vs calm %.1f", l1.getTurnLead(), R);
+    }
+    // Square mission in wind with the kinematic plane: worst overshoot past each new leg.
+    auto fly = [](bool anticipate) {
+        Navigation nav;
+        double lat, lon;
+        const float pts[4][2] = {{300, 0}, {300, 300}, {0, 300}, {0, 0}};
+        for (auto &q : pts) { latlon(q[0], q[1], lat, lon); nav.addWaypoint(lat, lon, 60); }
+        L1Controller l1;
+        Plane p{-100, 0, 0.0f};
+        p.wind_e = 5.0f;
+        double plat, plon;
+        latlon(p.n, p.e, plat, plon);
+        float worst = 0;
+        int legs = 0;
+        for (int i = 0; i < 20000 && nav.hasMoreWaypoints(); i++) {
+            GPSData g = p.gps();
+            uint8_t idx = nav.getCurrentIndex();
+            Waypoint wp = nav.getCurrentWaypoint();
+            if (anticipate && idx + 1 < nav.getNumWaypoints()) {
+                Waypoint nw = nav.getWaypoint(idx + 1);
+                l1.setNextWaypoint(nw.latitude, nw.longitude);
+                l1.setWind(true, p.wind_n, p.wind_e, p.V);
+            }
+            l1.update(g, plat, plon, wp.latitude, wp.longitude, g.ground_speed, g.course, DT);
+            if (l1.isWaypointReached()) { plat = wp.latitude; plon = wp.longitude; nav.setWaypointReached(); l1.reset(); legs++; continue; }
+            // overshoot = distance beyond the leg line on the outside (left of track, all turns are right)
+            if (idx >= 1) worst = fmaxf(worst, -l1.getCrossTrackError());
+            p.step(l1.getDesiredRoll(), DT);
+        }
+        return worst;
+    };
+    float late = fly(false), early = fly(true);
+    CHECK(early < 0.5f * late, "overshoot with anticipation %.1f m, without %.1f m", early, late);
+    printf("  square in 5 m/s wind: overshoot %.1f m -> %.1f m\n", late, early);
+}
+
 int main() {
     test_l1_signs();
     test_waypoint_capture();
@@ -425,6 +486,7 @@ int main() {
     test_altitude_controller();
     test_pwm_math();
     test_wind_estimator();
+    test_turn_anticipation();
     run_safety_tests();
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

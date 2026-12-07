@@ -491,7 +491,7 @@ void Simulation::record() {
         (double)navigation.getCurrentIndex(), g.fix_valid ? gn : NAN, g.fix_valid ? ge : NAN, h.set ? hn : NAN, h.set ? he : NAN,
         ac.wind.x, ac.wind.y, ac.bat_voltage, ac.bat_used_mah, -ac.specific_force.z / kG,
         (double)flight_control.getFailsafeOverride(), targetAltitude(), circleDistance(),
-        (double)wind_est.airspeed(), (double)wind_est.windN(), (double)wind_est.windE(), (double)wind_est.valid(),
+        (double)wind_est.airspeed(), (double)wind_est.windN(), (double)wind_est.windE(), (double)(wind_est.valid() + wind_est.usableForNav()),
         (double)g_ahrs_speed.load(), (double)g_ahrs_dvdt.load()};
     rows.push_back(std::move(row));
 }

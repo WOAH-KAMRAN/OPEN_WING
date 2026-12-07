@@ -856,6 +856,7 @@ void mediumFrequencyTask(void *parameter) {
                         flare = rtl_mode.isFlaring();
                         break;
                     case AUTO:
+                        auto_mode.setWind(wind_est.usableForNav(), wind_est.windN(), wind_est.windE(), wind_est.airspeed());
                         auto_mode.update(g, alt, g.ground_speed, g.course, dt);
                         roll = auto_mode.getDesiredRoll();
                         target_alt = auto_mode.getTargetAltitude();

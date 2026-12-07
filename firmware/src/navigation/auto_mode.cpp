@@ -29,6 +29,15 @@ void AutoMode::update(const GPSData &current, float current_alt,
     Waypoint wp = navigation->getCurrentWaypoint();
     target_alt = wp.altitude;
 
+    // Turn anticipation needs the leg after this one.
+    uint8_t next = navigation->getCurrentIndex() + 1;
+    if (next < navigation->getNumWaypoints()) {
+        Waypoint nw = navigation->getWaypoint(next);
+        l1.setNextWaypoint(nw.latitude, nw.longitude);
+    } else {
+        l1.clearNextWaypoint();
+    }
+
     l1.update(current, prev_lat, prev_lon,
               wp.latitude, wp.longitude,
               groundspeed, heading, dt);
