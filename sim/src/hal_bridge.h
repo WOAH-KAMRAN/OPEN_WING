@@ -55,6 +55,11 @@ double pwm_frequency_hz(int pin);
 // ---- Serial console (UART0 / USB) -------------------------------------------
 void serial_set_output(std::function<void(const std::string &line)> on_line);
 void serial_input_line(const std::string &line);
+// MAVLink frames the firmware writes to Serial go to the tap whole, one frame per call
+// (text bytes keep going to serial_set_output). STATUSTEXT frames are also turned back
+// into console lines, so log asserts and the console keep working once a GCS is attached.
+void serial_set_mavlink_tap(std::function<void(const uint8_t *frame, size_t n)> tap);
+void serial_input_bytes(const uint8_t *data, size_t n);
 
 // ---- ADC (volts on an MCU pin) ----------------------------------------------
 void adc_set_source(int pin, std::function<double()> volts);

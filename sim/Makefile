@@ -8,7 +8,7 @@ CXX      ?= g++
 FW       := ../firmware/src
 CXXFLAGS ?= -O2 -g
 CXXFLAGS += -std=gnu++17 -pthread -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
-INCLUDES := -I hal -I $(FW) -I src -I ../firmware/lib/mavlink
+INCLUDES := -I hal -I $(FW) -I src -isystem ../firmware/lib/mavlink
 
 FW_SRCS  := $(filter-out $(FW)/io/webserver.cpp,$(wildcard $(FW)/*.cpp $(FW)/*/*.cpp))
 SIM_SRCS := $(wildcard src/*.cpp) hal/hal.cpp hal/rtos_sim.cpp stubs/webserver_sim.cpp

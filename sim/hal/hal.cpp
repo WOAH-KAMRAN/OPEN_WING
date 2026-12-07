@@ -1,5 +1,6 @@
 // Simulated Arduino core + ESP-IDF peripherals (UART, LEDC, GPIO, I2C, NVS, Serial).
 #include <cstdarg>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <map>
@@ -13,6 +14,7 @@
 #include "driver/ledc.h"
 #include "driver/uart.h"
 #include "../src/hal_bridge.h"
+#include <mavlink/common/mavlink.h>
 
 // ---- Time ---------------------------------------------------------------------
 uint32_t millis() { return (uint32_t)(simhal::now_us() / 1000); }
@@ -49,9 +51,50 @@ int HardwareSerial::read() {
     g_serial_in.pop_front();
     return (unsigned char)c;
 }
+void simhal::serial_input_bytes(const uint8_t *d, size_t n) {
+    for (size_t i = 0; i < n; i++) g_serial_in.push_back((char)d[i]);
+}
+
+// TX demultiplexer: MAVLink frames vs plain console text (the firmware shares one port).
+static std::function<void(const uint8_t *, size_t)> g_mav_tap;
+static mavlink_message_t g_tx_buf, g_tx_msg;
+static mavlink_status_t g_tx_st, g_tx_rst;
+static std::vector<uint8_t> g_tx_frame;
+static uint16_t g_text_id = 0;      // STATUSTEXT reassembly (long lines arrive in 50-char chunks)
+static std::string g_text_pending;
+
+void simhal::serial_set_mavlink_tap(std::function<void(const uint8_t *, size_t)> tap) { g_mav_tap = std::move(tap); }
+
+static void console_line(const std::string &l) { if (g_serial_out) g_serial_out(l); }
+
+static void on_statustext(const mavlink_message_t &m) {
+    mavlink_statustext_t t;
+    mavlink_msg_statustext_decode(&m, &t);
+    size_t n = strnlen(t.text, sizeof t.text);
+    std::string chunk(t.text, n);
+    if (g_text_id && t.id != g_text_id) { console_line(g_text_pending); g_text_pending.clear(); g_text_id = 0; }
+    if (t.id == 0) { console_line(chunk); return; }
+    g_text_id = t.id;
+    g_text_pending += chunk;
+    if (n < sizeof t.text) { console_line(g_text_pending); g_text_pending.clear(); g_text_id = 0; }
+}
+
 size_t HardwareSerial::write(uint8_t c) {
+    bool in_frame = g_tx_st.parse_state > MAVLINK_PARSE_STATE_IDLE;
+    if (in_frame || c == MAVLINK_STX || c == MAVLINK_STX_MAVLINK1) {
+        g_tx_frame.push_back(c);
+        uint8_t r = mavlink_frame_char_buffer(&g_tx_buf, &g_tx_st, c, &g_tx_msg, &g_tx_rst);
+        if (g_tx_st.parse_state <= MAVLINK_PARSE_STATE_IDLE) {  // frame finished (or rejected)
+            if (r == MAVLINK_FRAMING_OK) {
+                if (g_mav_tap) g_mav_tap(g_tx_frame.data(), g_tx_frame.size());
+                if (g_tx_msg.msgid == MAVLINK_MSG_ID_STATUSTEXT) on_statustext(g_tx_msg);
+            }
+            g_tx_frame.clear();
+        }
+        return 1;
+    }
     if (c == '\n') {
-        if (g_serial_out) g_serial_out(g_serial_line);
+        console_line(g_serial_line);
         g_serial_line.clear();
     } else if (c != '\r') {
         g_serial_line.push_back((char)c);

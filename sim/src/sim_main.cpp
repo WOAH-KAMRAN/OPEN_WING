@@ -20,6 +20,7 @@
 #include "simulation.h"
 #include "ws_bridge.h"
 #include "viz_out.h"
+#include "mavlink_udp.h"
 
 static void usage() {
     printf(
@@ -35,6 +36,7 @@ static void usage() {
         "  -i, --interactive    real-time, read commands from stdin (implies -r)\n"
         "      --ws PORT        serve telemetry to the GCS on ws://localhost:PORT\n"
         "      --viz [HOST:]PORT  stream live state as JSON over UDP (RViz2: ros2_ws/src/openwing_viz)\n"
+        "      --mavlink [HOST:]PORT  MAVLink link to a ground station over UDP (QGroundControl: 14550)\n"
         "      --nvs FILE       persist the simulated flash (NVS) in FILE\n"
         "      --no-report      skip report.html\n"
         "      --set \"K V\"      extra scenario setting, e.g. --set \"fdm jsbsim\" --set \"aircraft rascal110\"\n"
@@ -60,7 +62,7 @@ int main(int argc, char **argv) {
     double duration = -1, rt_factor = 0;
     bool verbose = false, quiet = false, interactive = false, report = true;
     int ws_port = 0;
-    std::string viz_spec;
+    std::string viz_spec, mav_spec;
     std::vector<std::string> extra_settings;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -80,6 +82,7 @@ int main(int argc, char **argv) {
         else if (a == "-i" || a == "--interactive") { interactive = true; if (rt_factor == 0) rt_factor = 1.0; }
         else if (a == "--ws") ws_port = atoi(next("--ws").c_str());
         else if (a == "--viz") viz_spec = next("--viz");
+        else if (a == "--mavlink") mav_spec = next("--mavlink");
         else if (a == "--nvs") nvs = next("--nvs");
         else if (a == "--no-report") report = false;
         else if (a == "--set") extra_settings.push_back(next("--set"));
@@ -125,6 +128,14 @@ int main(int argc, char **argv) {
         if (!ws.start(ws_port, err)) { fprintf(stderr, "websocket: %s\n", err.c_str()); return 2; }
         sim.radio.on_raw = [&](const uint8_t *d, size_t n) { ws.broadcast(d, n); };
         printf("GCS telemetry bridge: ws://localhost:%d (GCS: choose 'Simulator' and connect)\n", ws_port);
+    }
+
+    MavlinkUdp mav;
+    if (!mav_spec.empty()) {
+        if (!mav.start(mav_spec, err)) { fprintf(stderr, "--mavlink: %s\n", err.c_str()); return 2; }
+        simhal::serial_set_mavlink_tap([&](const uint8_t *f, size_t n) { mav.queueFrame(f, n); });
+        printf("MAVLink: UDP to %s (QGroundControl listens on 14550 and connects by itself)\n", mav_spec.c_str());
+        if (rt_factor <= 0) printf("  tip: add -r (real time), or the GCS will time out\n");
     }
 
     simhal::serial_set_output([](const std::string &l) { g_sim->onConsoleLine(l); });
@@ -175,6 +186,7 @@ int main(int argc, char **argv) {
             fflush(stdout);
         }
         if (ws_port > 0) ws.poll();
+        if (mav.active()) mav.poll(simhal::now_us());
         if (viz.active() && sim.rows.size() != viz_rows) { viz_rows = sim.rows.size(); viz.send(vizJson(sim)); }
     }
     sim.finish();

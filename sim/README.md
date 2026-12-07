@@ -64,9 +64,27 @@ openwing_sim [options] <scenario.scn>
   -r, --realtime [X]   run at X times wall-clock speed
   -i, --interactive    real-time with commands from stdin (see below)
       --ws PORT        serve live telemetry to the GCS on ws://localhost:PORT
+      --viz [HOST:]PORT  stream live state as JSON over UDP (RViz2, see tools/viz.sh)
+      --mavlink [HOST:]PORT  MAVLink over UDP to a ground station (QGroundControl: 14550)
       --nvs FILE       keep the simulated flash between runs (SAVE/LOAD)
       --no-report      skip report.html
 ```
+
+### QGroundControl (MAVLink over UDP)
+
+```bash
+./build/openwing_sim -i --mavlink 14550                       # or: tools/viz.sh --qgc --no-rviz -i
+tools/viz.sh --qgc scenarios/02_auto_mission.scn              # RViz and QGC together
+```
+
+Start QGroundControl; it listens on UDP 14550 and connects by itself. The firmware's own
+MAVLink link (the one on the telemetry port) talks to it: map, HUD, parameters, mission
+upload/download, arm, mode changes, RTL, messages. The simulator just moves the bytes
+between the firmware's Serial port and UDP, like a telemetry radio. Until a GCS answers, the
+simulator injects a GCS heartbeat so the firmware stays in MAVLink mode (it only switches to
+MAVLink after hearing a peer). Firmware log lines arrive as STATUSTEXT and are still shown on the
+console and checked by `assert log`. Use `-r`/`-i`: faster than real time, the GCS times out.
+The arming checks still apply: toggle `!rc_link off` / `!rc_link on` once before arming.
 
 ### Interactive flying + live GCS
 
