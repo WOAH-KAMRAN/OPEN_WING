@@ -14,8 +14,9 @@
 // Supported: HEARTBEAT, SYS_STATUS, ATTITUDE, GLOBAL_POSITION_INT, GPS_RAW_INT, VFR_HUD,
 // HOME_POSITION, BATTERY_STATUS, RC_CHANNELS, SERVO_OUTPUT_RAW, MISSION_CURRENT, STATUSTEXT,
 // AUTOPILOT_VERSION; PARAM_* (all parameters); MISSION_* upload/download/clear/set-current;
-// SET_MODE; COMMAND_LONG/COMMAND_INT: ARM_DISARM, DO_SET_MODE, NAV_RETURN_TO_LAUNCH, NAV_LAND,
-// PREFLIGHT_CALIBRATION (gyro, level), PREFLIGHT_STORAGE, PREFLIGHT_REBOOT_SHUTDOWN,
+// CURRENT_MODE, AVAILABLE_MODES(_MONITOR) (mode names for any GCS); MANUAL_CONTROL (GCS
+// joystick, used only with RC_GCS_JOY = 1 and no receiver link); SET_MODE; COMMAND_LONG/COMMAND_INT: ARM_DISARM, DO_SET_MODE, NAV_RETURN_TO_LAUNCH, NAV_LAND,
+// PREFLIGHT_CALIBRATION (gyro, accel six-position, level), PREFLIGHT_STORAGE, PREFLIGHT_REBOOT_SHUTDOWN,
 // REQUEST_MESSAGE, REQUEST_AUTOPILOT_CAPABILITIES, SET_MESSAGE_INTERVAL; SERIAL_CONTROL (shell).
 #pragma once
 #include <stddef.h>
@@ -49,7 +50,7 @@ public:
     // Stream ids for SET_MESSAGE_INTERVAL / defaults
     enum Stream : uint8_t {
         S_HEARTBEAT, S_SYS_STATUS, S_ATTITUDE, S_GLOBAL_POS, S_GPS_RAW, S_VFR_HUD, S_HOME,
-        S_BATTERY, S_RC, S_SERVO, S_MISSION_CURRENT, S_COUNT
+        S_BATTERY, S_RC, S_SERVO, S_MISSION_CURRENT, S_CURRENT_MODE, S_COUNT
     };
 
 private:
@@ -117,6 +118,8 @@ private:
     void sendServo();
     void sendMissionCurrent();
     void sendAutopilotVersion();
+    void sendCurrentMode();
+    void sendAvailableModes(int index);   // 0 = all
     void sendParam(int index);
     void sendStatusText(uint8_t severity, const char *text);
     void sendAck(uint16_t command, uint8_t result, uint8_t sys, uint8_t comp);

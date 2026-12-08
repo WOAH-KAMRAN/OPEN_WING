@@ -15,6 +15,7 @@
 #include "io/ibus.h"
 #include "io/rc_switches.h"
 #include "navigation/mission_store.h"
+#include "sensors/accel_cal.h"
 #include <Preferences.h>
 #include "control/altitude_controller.h"
 #include "navigation/wind_estimator.h"
@@ -499,6 +500,58 @@ static void test_mission_store() {
     CHECK(!mission_store::save(w, MAX_WAYPOINTS + 1), "oversized mission saved");
 }
 
+static void test_accel_cal() {
+    printf("Accelerometer six-position calibration\n");
+    // Sensor with offset (0.05, -0.08, 0.12) g and scale error (+3 %, -2 %, +4 %).
+    const float off[3] = {0.05f, -0.08f, 0.12f}, gain[3] = {1.03f, 0.98f, 1.04f};
+    auto raw = [&](float gx, float gy, float gz, float out[3]) {
+        const float g[3] = {gx, gy, gz};
+        for (int i = 0; i < 3; i++) out[i] = g[i] * gain[i] + off[i];
+    };
+    const float faces[6][3] = {{0, 0, -1}, {0, 0, 1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
+    AccelCal cal;
+    uint32_t t = 0;
+    cal.start(50.0f, t);
+    unsigned seed = 1;
+    auto noise = [&]() { seed = seed * 1103515245u + 12345u; return ((seed >> 16) % 1000 / 1000.0f - 0.5f) * 0.004f; };
+    for (int f = 0; f < 6; f++) {
+        // Carried to the face: moving samples first (must not be captured), then 3 s still,
+        // slightly tilted (5 deg) as on a real bench.
+        float a[3];
+        for (int k = 0; k < 40; k++, t += 20) {
+            raw(faces[f][0] + 0.3f * sinf(k * 0.7f), faces[f][1] + 0.2f, faces[f][2] * 0.9f, a);
+            cal.add(a[0], a[1], a[2], t);
+        }
+        float tilt = 0.087f;
+        for (int k = 0; k < 150; k++, t += 20) {
+            float gx = faces[f][0] * cosf(tilt) + (faces[f][0] == 0 ? sinf(tilt) * 0.5f : 0);
+            float gy = faces[f][1] * cosf(tilt);
+            float gz = faces[f][2] * cosf(tilt) + (faces[f][2] == 0 ? sinf(tilt) * 0.5f : 0);
+            raw(gx + noise(), gy + noise(), gz + noise(), a);
+            cal.add(a[0], a[1], a[2], t);
+        }
+        CHECK(cal.capturedCount() == f + 1 || cal.state() == AccelCal::State::DONE,
+              "face %d not captured (count %d)", f, cal.capturedCount());
+    }
+    CHECK(cal.state() == AccelCal::State::DONE, "state %d (%s)", (int)cal.state(), cal.failReason());
+    for (int i = 0; i < 3; i++) {
+        // A tilted face shrinks the gravity component a little (cos 5 deg): scale error < 0.5 %.
+        CHECK(fabsf(cal.offset(i) - off[i]) < 0.01f, "axis %d offset %.4f want %.4f", i, cal.offset(i), off[i]);
+        CHECK(fabsf(cal.scale(i) - 1.0f / gain[i]) < 0.006f, "axis %d scale %.4f want %.4f", i, cal.scale(i), 1.0f / gain[i]);
+    }
+
+    // Moving all the time: nothing captured, times out.
+    AccelCal c2;
+    c2.start(50.0f, 0);
+    float a[3];
+    for (uint32_t k = 0; k < 10000; k++) {
+        raw(0.05f * sinf(k * 0.9f), 0.04f * cosf(k * 1.3f), -1.0f + 0.06f * sinf(k * 0.37f), a);
+        c2.add(a[0], a[1], a[2], k * 20);
+    }
+    CHECK(c2.capturedCount() == 0 && c2.state() == AccelCal::State::FAILED, "moving: captured %d state %d",
+          c2.capturedCount(), (int)c2.state());
+}
+
 static void make_ibus(uint8_t *f, const uint16_t ch[14]) {
     f[0] = 0x20;
     f[1] = 0x40;
@@ -742,6 +795,7 @@ int main() {
     test_gps_link();
     test_rc_switches();
     test_mission_store();
+    test_accel_cal();
     test_ibus();
     test_altitude_controller();
     test_pwm_math();

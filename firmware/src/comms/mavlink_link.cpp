@@ -21,6 +21,7 @@ const uint8_t kChan = MAVLINK_COMM_0;
 const uint32_t kPeerTimeoutMs = 5000;
 const uint32_t kAckTimeoutMs = 1500;
 const uint32_t kCalAckTimeoutMs = 30000;
+const uint32_t kAccelCalAckTimeoutMs = 190000;  // six faces, placed by hand
 const uint32_t kMissionTimeoutMs = 1500;
 
 struct StreamDef { uint32_t msg_id; uint16_t default_ms; };
@@ -36,7 +37,24 @@ const StreamDef kStreams[MavlinkLink::S_COUNT] = {
     {MAVLINK_MSG_ID_RC_CHANNELS, 500},
     {MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 500},
     {MAVLINK_MSG_ID_MISSION_CURRENT, 1000},
+    {MAVLINK_MSG_ID_CURRENT_MODE, 1000},
 };
+
+// Modes this firmware flies, for AVAILABLE_MODES (names the GCS shows, whatever the autopilot id)
+struct ModeInfo { FlightMode mode; uint8_t standard; uint32_t properties; const char *name; };
+const ModeInfo kModes[] = {
+    {MANUAL, MAV_STANDARD_MODE_NON_STANDARD, 0, "MANUAL"},
+    {STABILIZE, MAV_STANDARD_MODE_NON_STANDARD, 0, "STABILIZE"},
+    {FBWA, MAV_STANDARD_MODE_NON_STANDARD, 0, "FBWA"},
+    {AUTO, MAV_STANDARD_MODE_MISSION, MAV_MODE_PROPERTY_AUTO_MODE, "AUTO"},
+    {RTL, MAV_STANDARD_MODE_SAFE_RECOVERY, MAV_MODE_PROPERTY_AUTO_MODE, "RTL"},
+    {LOITER, MAV_STANDARD_MODE_NON_STANDARD, MAV_MODE_PROPERTY_AUTO_MODE, "LOITER"},
+};
+const int kModeCount = sizeof(kModes) / sizeof(kModes[0]);
+uint8_t standardMode(FlightMode m) {
+    for (const auto &i : kModes) if (i.mode == m) return i.standard;
+    return MAV_STANDARD_MODE_NON_STANDARD;
+}
 
 uint16_t surfaceUs(float v) { return (uint16_t)(1500.0f + 500.0f * (v < -1 ? -1 : (v > 1 ? 1 : v))); }
 uint16_t throttleUs(float v) { return (uint16_t)(1000.0f + 1000.0f * (v < 0 ? 0 : (v > 1 ? 1 : v))); }
@@ -240,6 +258,14 @@ void MavlinkLink::handleMessage(const void *m) {
             handleSerialControl(msg);
             break;
 
+        case MAVLINK_MSG_ID_MANUAL_CONTROL: {
+            mavlink_manual_control_t mc;
+            mavlink_msg_manual_control_decode(msg, &mc);
+            if (mc.target != sysid_) break;
+            vehicle::manualControl(mc.x, mc.y, mc.z, mc.r, mc.buttons);
+            break;
+        }
+
         default:
             break;
     }
@@ -299,6 +325,7 @@ void MavlinkLink::handleCommand(uint16_t command, const float p[7], uint8_t sys,
             int gyro = (int)p[0], mag = (int)p[1], baro = (int)p[2], radio = (int)p[3], accel = (int)p[4];
             if (gyro == 1) { type = CmdType::CAL_GYRO; timeout = kCalAckTimeoutMs; }
             else if (accel == 2) { type = CmdType::CAL_LEVEL; timeout = kCalAckTimeoutMs; }
+            else if (accel == 1) { type = CmdType::CAL_ACCEL; timeout = kAccelCalAckTimeoutMs; }
             else if (baro == 1) { sendAck(command, MAV_RESULT_ACCEPTED, sys, comp); return; }  // zeroed at arming
             else if (mag || radio || accel) { sendAck(command, MAV_RESULT_UNSUPPORTED, sys, comp); return; }
             else { sendAck(command, MAV_RESULT_ACCEPTED, sys, comp); return; }
@@ -325,6 +352,13 @@ void MavlinkLink::handleCommand(uint16_t command, const float p[7], uint8_t sys,
         case MAV_CMD_REQUEST_MESSAGE: {
             uint32_t id = (uint32_t)p[0];
             if (id == MAVLINK_MSG_ID_AUTOPILOT_VERSION) sendAutopilotVersion();
+            else if (id == MAVLINK_MSG_ID_AVAILABLE_MODES) {
+                int idx = (int)p[1];
+                if (idx < 0 || idx > kModeCount) { sendAck(command, MAV_RESULT_DENIED, sys, comp); return; }
+                sendAck(command, MAV_RESULT_ACCEPTED, sys, comp);
+                sendAvailableModes(idx);
+                return;
+            }
             else if (id == MAVLINK_MSG_ID_HOME_POSITION) sendHome();
             else if (id == MAVLINK_MSG_ID_PROTOCOL_VERSION) { sendAck(command, MAV_RESULT_UNSUPPORTED, sys, comp); return; }
             else {
@@ -707,6 +741,7 @@ void MavlinkLink::sendStreams() {
             case S_RC: sendRc(); break;
             case S_SERVO: sendServo(); break;
             case S_MISSION_CURRENT: sendMissionCurrent(); break;
+            case S_CURRENT_MODE: sendCurrentMode(); break;
             default: break;
         }
     }
@@ -874,6 +909,28 @@ void MavlinkLink::sendMissionCurrent() {
     mavlink_message_t out;
     mavlink_msg_mission_current_pack_chan(sysid_, compid_, kChan, &out, v.wp_current, v.wp_count, state, 0, 0, 0, 0);
     sendFinal(&out);
+}
+
+void MavlinkLink::sendCurrentMode() {
+    VehicleSnapshot v;
+    vehicle::snapshot(v);
+    mavlink_message_t out;
+    uint32_t cm = (uint32_t)mavModeFromFlightMode(v.mode);
+    mavlink_msg_current_mode_pack_chan(sysid_, compid_, kChan, &out, standardMode(v.mode), cm, cm);
+    sendFinal(&out);
+    mavlink_msg_available_modes_monitor_pack_chan(sysid_, compid_, kChan, &out, 0);  // mode list never changes
+    sendFinal(&out);
+}
+
+void MavlinkLink::sendAvailableModes(int index) {
+    for (int i = 0; i < kModeCount; i++) {
+        if (index != 0 && index != i + 1) continue;
+        mavlink_message_t out;
+        mavlink_msg_available_modes_pack_chan(sysid_, compid_, kChan, &out, kModeCount, i + 1, kModes[i].standard,
+                                              (uint32_t)mavModeFromFlightMode(kModes[i].mode), kModes[i].properties,
+                                              kModes[i].name, 0);
+        sendFinal(&out);
+    }
 }
 
 void MavlinkLink::sendAutopilotVersion() {

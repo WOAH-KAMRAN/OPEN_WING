@@ -56,6 +56,10 @@ bool missionGet(int index, Waypoint &out);
 bool missionReplace(const Waypoint *wps, int n, const char **why);
 bool missionSetCurrent(int index);
 
+// GCS joystick (MANUAL_CONTROL): axes -1000..1000 (z throttle 0..1000, INT16_MAX = invalid).
+// Flies the aircraft only with RC_GCS_JOY = 1 while the receiver has no link.
+void manualControl(int16_t x, int16_t y, int16_t z, int16_t r, uint16_t buttons);
+
 // Restart the flight controller (disarmed only; the caller checks).
 void reboot();
 }  // namespace vehicle

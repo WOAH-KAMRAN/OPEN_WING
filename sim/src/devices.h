@@ -21,6 +21,8 @@ public:
     double gyro_bias_sigma_dps = 1.0, gyro_noise_dps = 0.08, gyro_bias_walk_dps = 0.002;
     double accel_bias_sigma_mps2 = 0.08, accel_noise_mps2 = 0.04, accel_scale_err = 0.01;
     double vibration_g = 0.35;   // rms at full motor rpm (pre-DLPF)
+    Vec3 accel_bias_fixed;       // m/s^2, sensor axes, added to the random bias (set imu_accel_error)
+    Vec3 accel_scale_fixed = Vec3(1, 1, 1);
     bool frozen = false;         // fault: registers stop updating (sensor hang)
     uint64_t saturations = 0;
 
@@ -29,6 +31,8 @@ public:
     void i2cWrite(const uint8_t *d, size_t n) override;
     void i2cRead(uint8_t *out, size_t n) override;
     double sampleRateHz() const;
+    Vec3 accelBias() const { return abias_; }    // m/s^2 (truth, for calibration checks)
+    Vec3 accelScale() const { return ascale_; }
 
 private:
     uint8_t reg_[128] = {0};

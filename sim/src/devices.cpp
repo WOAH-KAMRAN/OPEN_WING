@@ -25,8 +25,9 @@ void MPU6050Device::reset(Rng &rng) {
     reg_[0x6B] = 0x40;  // PWR_MGMT_1: SLEEP after power-up
     reg_[0x75] = 0x68;  // WHO_AM_I
     gbias_ = Vec3(rng.gauss(gyro_bias_sigma_dps), rng.gauss(gyro_bias_sigma_dps), rng.gauss(gyro_bias_sigma_dps)) * kDeg;
-    abias_ = Vec3(rng.gauss(accel_bias_sigma_mps2), rng.gauss(accel_bias_sigma_mps2), rng.gauss(accel_bias_sigma_mps2));
-    ascale_ = Vec3(1 + rng.gauss(accel_scale_err), 1 + rng.gauss(accel_scale_err), 1 + rng.gauss(accel_scale_err));
+    abias_ = Vec3(rng.gauss(accel_bias_sigma_mps2), rng.gauss(accel_bias_sigma_mps2), rng.gauss(accel_bias_sigma_mps2)) + accel_bias_fixed;
+    ascale_ = Vec3((1 + rng.gauss(accel_scale_err)) * accel_scale_fixed.x, (1 + rng.gauss(accel_scale_err)) * accel_scale_fixed.y,
+                   (1 + rng.gauss(accel_scale_err)) * accel_scale_fixed.z);
     gfilt_ = afilt_ = Vec3();
     since_sample_ = 0;
     saturations = 0;

@@ -26,6 +26,12 @@
     X(AHRS_USE_MAG,    0.0f,    0.0f,    1.0f,   PF_LOCK_ARMED)                             \
     X(AHRS_TRIM_ROLL,  0.0f,   -0.35f,   0.35f,  0) /* rad, set by CAL LEVEL */             \
     X(AHRS_TRIM_PTCH,  0.0f,   -0.35f,   0.35f,  0) /* rad, set by CAL LEVEL */             \
+    X(INS_ACCOFFS_X,   0.0f,   -0.35f,   0.35f,  PF_LOCK_ARMED) /* g, set by CAL ACCEL */ \
+    X(INS_ACCOFFS_Y,   0.0f,   -0.35f,   0.35f,  PF_LOCK_ARMED)                         \
+    X(INS_ACCOFFS_Z,   0.0f,   -0.35f,   0.35f,  PF_LOCK_ARMED)                         \
+    X(INS_ACCSCAL_X,   1.0f,    0.8f,    1.2f,   PF_LOCK_ARMED)                         \
+    X(INS_ACCSCAL_Y,   1.0f,    0.8f,    1.2f,   PF_LOCK_ARMED)                         \
+    X(INS_ACCSCAL_Z,   1.0f,    0.8f,    1.2f,   PF_LOCK_ARMED)                         \
     /* Battery monitor */                                                                   \
     X(BATT_MONITOR,    1.0f,    0.0f,    2.0f,   PF_LOCK_ARMED) /* 0 off, 1 V, 2 V+I */     \
     X(BATT_V_MULT,     11.0f,   1.0f,    100.0f, 0) /* pack V per ADC V (divider ratio) */  \
@@ -59,6 +65,7 @@
     X(FLTMODE4,        2.0f,    0.0f,    12.0f,  0) /* 1491 - 1620 us */                   \
     X(FLTMODE5,        2.0f,    0.0f,    12.0f,  0) /* 1621 - 1749 us */                   \
     X(FLTMODE6,        5.0f,    0.0f,    12.0f,  0) /*        >= 1750 us */                \
+    X(RC_GCS_JOY,      0.0f,    0.0f,    1.0f,   0) /* 1: GCS joystick (MANUAL_CONTROL) flies when no RC link */ \
     X(RTL_SW_CH,       0.0f,    0.0f,    14.0f,  0) /* RTL switch channel (>1800 us), 0 none */ \
     /* GPS */                                                                               \
     X(GPS_TYPE,        1.0f,    0.0f,    1.0f,   PF_REBOOT) /* 0 NMEA as-is, 1 u-blox: configure */ \

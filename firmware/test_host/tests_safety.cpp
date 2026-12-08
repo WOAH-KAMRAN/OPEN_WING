@@ -50,6 +50,12 @@ bool missionReplace(const Waypoint *wps, int n, const char **why) {
 }
 bool missionSetCurrent(int i) { if (i < 0 || i >= (int)g_mission.size()) return false; g_veh.wp_current = i; return true; }
 void reboot() { g_reboots++; }
+static int16_t g_mc[4] = {0, 0, 0, 0};
+static int g_mc_count = 0;
+void manualControl(int16_t x, int16_t y, int16_t z, int16_t r, uint16_t) {
+    g_mc[0] = x; g_mc[1] = y; g_mc[2] = z; g_mc[3] = r;
+    g_mc_count++;
+}
 }  // namespace vehicle
 
 // ---- Battery -------------------------------------------------------------------------------
@@ -392,6 +398,53 @@ static void test_mavlink() {
         if (x.msgid == MAVLINK_MSG_ID_COMMAND_ACK && mavlink_msg_command_ack_get_command(&x) == MAV_CMD_DO_REPOSITION)
             unsupported = mavlink_msg_command_ack_get_result(&x) == MAV_RESULT_UNSUPPORTED;
     CHECK(unsupported, "unknown command -> UNSUPPORTED");
+
+    // Accel six-position calibration
+    mavlink_msg_command_long_pack_chan(255, 190, MAVLINK_COMM_2, &m, 1, 1, MAV_CMD_PREFLIGHT_CALIBRATION, 0, 0, 0, 0, 0, 1, 0, 0);
+    port.inject(m);
+    runLink(link, t, 20);
+    CHECK(g_commands.take(c) && c.type == CmdType::CAL_ACCEL, "PREFLIGHT_CALIBRATION accel=1 -> six-position");
+    for (int i = 0; i < 5; i++) {  // the GCS keeps sending heartbeats while the user turns the aircraft
+        mavlink_msg_heartbeat_pack_chan(255, 190, MAVLINK_COMM_2, &m, MAV_TYPE_GCS, MAV_AUTOPILOT_INVALID, 0, 0, 0);
+        port.inject(m);
+        runLink(link, t, 1000);
+    }
+    msgs = port.drain();
+    CHECK(countId(msgs, MAVLINK_MSG_ID_COMMAND_ACK) == 0, "accel cal: no timeout ack while the user turns the aircraft");
+    g_commands.complete(c.ticket, CmdResult::ACCEPTED);
+    runLink(link, t, 20);
+    msgs = port.drain();
+    ack = findId(msgs, MAVLINK_MSG_ID_COMMAND_ACK);
+    CHECK(ack && mavlink_msg_command_ack_get_result(ack) == MAV_RESULT_ACCEPTED, "accel cal ACCEPTED when done");
+
+    // Mode names: AVAILABLE_MODES on request, CURRENT_MODE streamed
+    mavlink_msg_command_long_pack_chan(255, 190, MAVLINK_COMM_2, &m, 1, 1, MAV_CMD_REQUEST_MESSAGE, 0,
+                                       MAVLINK_MSG_ID_AVAILABLE_MODES, 0, 0, 0, 0, 0, 0);
+    port.inject(m);
+    runLink(link, t, 1100);
+    msgs = port.drain();
+    CHECK(countId(msgs, MAVLINK_MSG_ID_AVAILABLE_MODES) == 6, "AVAILABLE_MODES: %d", countId(msgs, MAVLINK_MSG_ID_AVAILABLE_MODES));
+    bool rtl_named = false;
+    for (auto &x : msgs) {
+        if (x.msgid != MAVLINK_MSG_ID_AVAILABLE_MODES) continue;
+        mavlink_available_modes_t am;
+        mavlink_msg_available_modes_decode(&x, &am);
+        if (am.custom_mode == 11) rtl_named = !strncmp(am.mode_name, "RTL", 3) && am.standard_mode == MAV_STANDARD_MODE_SAFE_RECOVERY;
+    }
+    CHECK(rtl_named, "RTL listed as custom mode 11, SAFE_RECOVERY");
+    const mavlink_message_t *cm = findId(msgs, MAVLINK_MSG_ID_CURRENT_MODE);
+    CHECK(cm && mavlink_msg_current_mode_get_custom_mode(cm) == 5, "CURRENT_MODE streamed (FBWA = 5)");
+
+    // GCS joystick reaches the vehicle (the medium task decides whether to use it)
+    mavlink_msg_manual_control_pack_chan(255, 190, MAVLINK_COMM_2, &m, 1, 200, -300, 600, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    port.inject(m);
+    runLink(link, t, 20);
+    CHECK(vehicle::g_mc_count == 1 && vehicle::g_mc[0] == 200 && vehicle::g_mc[1] == -300 && vehicle::g_mc[2] == 600,
+          "MANUAL_CONTROL forwarded (%d: %d %d %d)", vehicle::g_mc_count, vehicle::g_mc[0], vehicle::g_mc[1], vehicle::g_mc[2]);
+    mavlink_msg_manual_control_pack_chan(255, 190, MAVLINK_COMM_2, &m, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    port.inject(m);
+    runLink(link, t, 20);
+    CHECK(vehicle::g_mc_count == 1, "MANUAL_CONTROL for another system ignored");
 
     // Mission upload: takeoff (ignored) + 3 waypoints
     g_mission.clear();

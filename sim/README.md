@@ -177,11 +177,13 @@ or `true`/`false`. Checks are evaluated every 10 ms of simulated time.
 | `ch <n> <us> [over <s>]` | any IBUS channel (1-based) |
 | `center` | centre aileron, elevator and rudder |
 | `switch manual\|fbwa\|stabilize\|high\|<us>` | mode switch (CH6: 1000 / 1400 / 1600 / 1900 us; modes per `FLTMODE1-6`) |
+| `joystick <x> <y> <z> <r>`, `joystick off` | GCS joystick: MANUAL_CONTROL at 10 Hz (x pitch forward, y roll right, z throttle 0..1000, r yaw), used by the FC with `RC_GCS_JOY 1` and no RC link |
 | `channel <1-14> <us>` | any transmitter channel, e.g. an RTL switch (`RTL_SW_CH`) |
 | `pilot heading <deg> [alt <m>]` / `pilot off` | simple human-pilot model that flies FBWA sticks to a heading/altitude |
 | `arm_gesture` / `disarm_gesture` | throttle low + full right / left rudder for 2.6 s |
 | `rc_link on\|off` | transmitter link (what the receiver then sends: `set rx_failsafe`) |
 | `gps on\|nofix\|silent`, `gps_glitch <n> <e>` | GPS outage (no fix / no data) or a position jump |
+| `bench_pose <roll> <pitch>` | turn the aircraft before launch (e.g. `bench_pose 180 0` inverted, `0 90` nose up) for CAL ACCEL |
 | `gps_power_cycle` | GPS module restarts at its defaults (9600 baud, 1 Hz, all NMEA sentences) |
 | `imu\|baro\|mag fail\|freeze\|ok` | sensor stops ACKing on I2C / keeps ACKing with frozen data / recovers |
 | `wind <spd> <from_deg>`, `turbulence none\|light\|moderate\|severe` | change the weather |

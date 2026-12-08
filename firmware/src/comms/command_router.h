@@ -15,6 +15,7 @@ enum class CmdType : uint8_t {
     DISARM,         // arg = 1: force (skip the "moving" check)
     CAL_GYRO,
     CAL_LEVEL,
+    CAL_ACCEL,      // six-position accelerometer calibration (completes when all faces are done)
     CAL_BATT,       // farg = measured pack voltage
     PARAMS_SAVE,    // write params to NVS (disarmed only)
     PARAMS_LOAD,

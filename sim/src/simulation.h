@@ -35,6 +35,8 @@ public:
     Rng rng;
     Pilot pilot;
     Scenario scn;
+    // Simulated GCS joystick (QGC virtual joystick / gamepad): MANUAL_CONTROL at 10 Hz
+    struct Joystick { bool on = false; int x = 0, y = 0, z = 0, r = 0; double next = 0, next_hb = 0; } joy;
 
     double t = 0;
     double log_rate_hz = 25;

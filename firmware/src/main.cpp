@@ -14,6 +14,7 @@
 #include "sensors/gps.h"
 #include "sensors/barometer.h"
 #include "sensors/battery.h"
+#include "sensors/accel_cal.h"
 #include "ahrs/madgwick.h"
 #include "ahrs/body_frame.h"
 #include "control/flight_control.h"
@@ -125,7 +126,11 @@ std::atomic<float> g_ahrs_speed{0.0f};
 std::atomic<float> g_ahrs_dvdt{0.0f};   // m/s^2, airspeed rate (forward acceleration)
 WindEstimator wind_est;   // medium-frequency task only (GPS block)
 std::atomic<uint32_t> g_mission_version{0};  // bumped on every mission change (save when disarmed)
-RcSwitches rc_switches;   // medium-frequency task only (applyParams runs there too)
+RcSwitches rc_switches;
+// GCS joystick (MANUAL_CONTROL), written by the link task
+std::atomic<uint32_t> g_joy_ms{0};
+std::atomic<int16_t> g_joy_x{0}, g_joy_y{0}, g_joy_z{0}, g_joy_r{0};
+const uint32_t JOY_TIMEOUT_MS = 500;   // older than this = no joystick (then the RC failsafe timer runs)   // medium-frequency task only (applyParams runs there too)
 std::atomic<int>  g_mode{MANUAL};         // mirror of the active mode for other tasks
 std::atomic<float> g_target_alt{0.0f};
 std::atomic<uint8_t> g_rtl_state{0};
@@ -133,6 +138,7 @@ std::atomic<uint8_t> g_rtl_state{0};
 // Runtime gyro calibration handshake (medium task <-> high task)
 enum GyroCalState : int { GCAL_IDLE, GCAL_REQUESTED, GCAL_RUNNING, GCAL_DONE_OK, GCAL_DONE_FAIL };
 std::atomic<int> g_gyro_cal{GCAL_IDLE};
+float g_accel_raw[3] = {0, 0, 0};   // g, sensor frame, before calibration (attitude_mutex)
 
 template <typename F>
 static bool withLock(SemaphoreHandle_t m, TickType_t timeout, F fn) {
@@ -207,6 +213,18 @@ void highFrequencyTask(void *parameter) {
                     mag_ok = mag.readScaled(mag_data);
                 }
             });
+        }
+
+        if (imu_ok) {
+            // Raw (uncalibrated) accel for CAL ACCEL, then the six-position correction.
+            withLock(attitude_mutex, pdMS_TO_TICKS(1), [&] {
+                g_accel_raw[0] = imu_data.accel_x;
+                g_accel_raw[1] = imu_data.accel_y;
+                g_accel_raw[2] = imu_data.accel_z;
+            });
+            imu_data.accel_x = (imu_data.accel_x - params::get(P_INS_ACCOFFS_X)) * params::get(P_INS_ACCSCAL_X);
+            imu_data.accel_y = (imu_data.accel_y - params::get(P_INS_ACCOFFS_Y)) * params::get(P_INS_ACCSCAL_Y);
+            imu_data.accel_z = (imu_data.accel_z - params::get(P_INS_ACCOFFS_Z)) * params::get(P_INS_ACCSCAL_Z);
         }
 
         if (mag_read) {
@@ -548,11 +566,13 @@ struct LevelCal {
 };
 static LevelCal level_cal;
 static uint32_t gyro_cal_ticket = 0;
+static AccelCal accel_cal;
+static uint32_t accel_cal_ticket = 0;
 
 static void processCommand(const Command &c, const IBUSData &rc, bool rc_lost) {
     const char *src = sourceName(c.source);
     CmdResult res = CmdResult::DENIED;
-    bool disarmed_only = c.type == CmdType::CAL_GYRO || c.type == CmdType::CAL_LEVEL ||
+    bool disarmed_only = c.type == CmdType::CAL_GYRO || c.type == CmdType::CAL_LEVEL || c.type == CmdType::CAL_ACCEL ||
                          c.type == CmdType::CAL_BATT || c.type == CmdType::PARAMS_SAVE ||
                          c.type == CmdType::PARAMS_LOAD || c.type == CmdType::PARAMS_RESET;
     if (disarmed_only && g_armed) {
@@ -610,6 +630,16 @@ static void processCommand(const Command &c, const IBUSData &rc, bool rc_lost) {
             level_cal.active = true;
             level_cal.ticket = c.ticket;
             return;  // completed later
+        case CmdType::CAL_ACCEL:
+            if (g_gyro_cal != GCAL_IDLE || level_cal.active || accel_cal.state() == AccelCal::State::RUNNING) {
+                LOG_WARN("Calibration already running");
+                break;
+            }
+            if (!g_imu_present) { LOG_WARN("Accel calibration: no IMU"); break; }
+            accel_cal.start((float)MED_FREQ_RATE_HZ, millis());
+            accel_cal_ticket = c.ticket;
+            LOG_INFO("Accel calibration: place the aircraft on each of its 6 sides (any order), hold each still ~3 s");
+            return;  // completed later
         case CmdType::CAL_BATT: {
             float v = 0;
             withLock(battery_mutex, pdMS_TO_TICKS(5), [&] { v = battery.voltage(); });
@@ -637,6 +667,41 @@ static void updateCalibrations() {
         else LOG_WARN("Gyro calibration failed: aircraft moved");
         g_commands.complete(gyro_cal_ticket, gc == GCAL_DONE_OK ? CmdResult::ACCEPTED : CmdResult::FAILED);
         g_gyro_cal = GCAL_IDLE;
+    }
+
+    if (accel_cal.state() == AccelCal::State::RUNNING) {
+        float a[3];
+        bool ok = withLock(attitude_mutex, pdMS_TO_TICKS(2), [&] { a[0] = g_accel_raw[0]; a[1] = g_accel_raw[1]; a[2] = g_accel_raw[2]; });
+        int face = (ok && !g_armed) ? accel_cal.add(a[0], a[1], a[2], millis()) : -1;
+        if (g_armed) accel_cal.cancel();
+        if (face >= 0 && accel_cal.state() == AccelCal::State::RUNNING) {
+            char left[48] = "";
+            for (int f = 0; f < AccelCal::FACE_COUNT; f++) {
+                if (!accel_cal.captured(f)) { strncat(left, " ", sizeof left - strlen(left) - 1); strncat(left, AccelCal::faceName(f), sizeof left - strlen(left) - 1); }
+            }
+            LOG_INFO("Accel cal: %s captured (%d/6), next:%s", AccelCal::faceName(face), accel_cal.capturedCount(), left);
+        }
+        AccelCal::State st = accel_cal.state();
+        if (st == AccelCal::State::DONE) {
+            const ParamId po[3] = {P_INS_ACCOFFS_X, P_INS_ACCOFFS_Y, P_INS_ACCOFFS_Z};
+            const ParamId ps[3] = {P_INS_ACCSCAL_X, P_INS_ACCSCAL_Y, P_INS_ACCSCAL_Z};
+            bool set_ok = true;
+            for (int i = 0; i < 3; i++) {
+                set_ok &= params::set(po[i], accel_cal.offset(i), false) == ParamSetResult::OK;
+                set_ok &= params::set(ps[i], accel_cal.scale(i), false) == ParamSetResult::OK;
+            }
+            LOG_INFO("Accel cal done: offsets %.3f %.3f %.3f g, scales %.3f %.3f %.3f - put it level, wait ~10 s, then CAL LEVEL",
+                     accel_cal.offset(0), accel_cal.offset(1), accel_cal.offset(2),
+                     accel_cal.scale(0), accel_cal.scale(1), accel_cal.scale(2));
+            g_commands.complete(accel_cal_ticket, set_ok ? CmdResult::ACCEPTED : CmdResult::FAILED);
+            accel_cal.cancel();
+        } else if (st == AccelCal::State::FAILED || (st == AccelCal::State::IDLE && accel_cal_ticket)) {
+            LOG_WARN("Accel calibration failed: %s", st == AccelCal::State::FAILED ? accel_cal.failReason() : "armed");
+            g_commands.complete(accel_cal_ticket, CmdResult::FAILED);
+            accel_cal.cancel();
+            accel_cal_ticket = 0;
+        }
+        if (st == AccelCal::State::DONE) accel_cal_ticket = 0;
     }
 
     if (!level_cal.active) return;
@@ -726,6 +791,28 @@ void mediumFrequencyTask(void *parameter) {
             withLock(rc_mutex, pdMS_TO_TICKS(2), [&] { shared_data.rc_data = rc; });
         }
         bool rc_lost = rc_input.isFailsafe();
+        // GCS joystick: only when enabled and the receiver has no link. Throttle low
+        // whenever the joystick does not send a throttle axis.
+        bool rc_from_gcs = false;
+        if (rc_lost && params::getInt(P_RC_GCS_JOY) == 1 && g_joy_ms != 0 && now - g_joy_ms < JOY_TIMEOUT_MS) {
+            auto ax = [](int16_t v, int lo) { return v == INT16_MAX ? 0 : (v < lo ? lo : (v > 1000 ? 1000 : v)); };
+            rc.channels[0] = (uint16_t)(1500 + ax(g_joy_y, -1000) / 2);   // roll right +
+            rc.channels[1] = (uint16_t)(1500 - ax(g_joy_x, -1000) / 2);   // stick forward = nose down
+            rc.channels[2] = (uint16_t)(1000 + ax(g_joy_z, 0));           // throttle 0..1000
+            rc.channels[3] = (uint16_t)(1500 + ax(g_joy_r, -1000) / 2);
+            rc.failsafe = false;
+            rc_lost = false;
+            rc_from_gcs = true;
+            withLock(rc_mutex, pdMS_TO_TICKS(2), [&] { shared_data.rc_data = rc; });
+        }
+        {
+            static bool was_gcs = false;
+            if (rc_from_gcs != was_gcs) {
+                if (rc_from_gcs) LOG_NOTICE("GCS joystick in control (no RC link)");
+                else LOG_NOTICE("GCS joystick released");
+                was_gcs = rc_from_gcs;
+            }
+        }
         g_rc_lost = rc_lost;
 
         // Receiver failsafe check: the link must be seen to drop (frames stop, or throttle
@@ -773,7 +860,7 @@ void mediumFrequencyTask(void *parameter) {
         if (!imu_ok && active_mode != MANUAL) {
             enterMode(MANUAL, "IMU failure");
         }
-        if (!rc_lost && !g_rc_failsafe) {
+        if (!rc_lost && !g_rc_failsafe && !rc_from_gcs) {  // joystick: modes come from the GCS
             FlightMode sw = MANUAL;
             switch (rc_switches.update(rc.channels, &sw)) {
                 case RcSwitches::Event::MODE: enterMode(sw, "RC switch"); break;
@@ -1090,6 +1177,13 @@ bool missionSetCurrent(int index) {
     bool ok = false;
     withLock(nav_mutex, pdMS_TO_TICKS(5), [&] { ok = index >= 0 && navigation.setCurrentIndex((uint8_t)index); });
     return ok;
+}
+
+void manualControl(int16_t x, int16_t y, int16_t z, int16_t r, uint16_t buttons) {
+    (void)buttons;
+    g_joy_x = x; g_joy_y = y; g_joy_z = z; g_joy_r = r;
+    uint32_t t = millis();
+    g_joy_ms = t ? t : 1;
 }
 
 void reboot() {

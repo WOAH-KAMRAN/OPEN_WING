@@ -84,7 +84,7 @@ void help(Out &o) {
     o.printf("PARAM LIST | GET <n> | SET <n> <v>   parameters (saved on disarm)");
     o.printf("SAVE / LOAD / RESET         parameters to/from flash, defaults (disarmed)");
     o.printf("SET <AXIS> <KP> <KI> <KD>   PID shortcut (ROLL_RATE..PITCH_ANGLE); GET prints");
-    o.printf("CAL GYRO | CAL LEVEL | CAL BATT <volts>   calibration (disarmed, still)");
+    o.printf("CAL GYRO | CAL ACCEL | CAL LEVEL | CAL BATT <volts>   calibration (disarmed)");
     o.printf("WP ADD <lat> <lon> <alt> | WP LIST | WP CLEAR   waypoints (alt above home)");
     o.printf("STATUS / GPS / BARO / BATT  status");
 }
@@ -161,8 +161,9 @@ void cli_execute(const char *line_in, CliOut fn, void *ctx) {
     if (!strcmp(cmd, "CAL")) {
         if (!strcmp(arg1, "GYRO")) post(o, CmdType::CAL_GYRO);
         else if (!strcmp(arg1, "LEVEL")) post(o, CmdType::CAL_LEVEL);
+        else if (!strcmp(arg1, "ACCEL")) post(o, CmdType::CAL_ACCEL);
         else if (!strcmp(arg1, "BATT") && parsed >= 3 && d1 > 0) post(o, CmdType::CAL_BATT, 0, (float)d1);
-        else o.printf("Usage: CAL GYRO | CAL LEVEL | CAL BATT <measured pack volts>");
+        else o.printf("Usage: CAL GYRO | CAL ACCEL | CAL LEVEL | CAL BATT <measured pack volts>");
         return;
     }
 

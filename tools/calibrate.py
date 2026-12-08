@@ -3,6 +3,7 @@
 
     pip install pymavlink
     python3 tools/calibrate.py --port /dev/ttyUSB0 --baud 115200 gyro
+    python3 tools/calibrate.py --port /dev/ttyUSB0 accel           # six sides, then level
     python3 tools/calibrate.py --port udp:0.0.0.0:14550 level
     python3 tools/calibrate.py --port /dev/ttyUSB0 batt 12.47     # multimeter reading, volts
     python3 tools/calibrate.py --port /dev/ttyUSB0 status
@@ -67,7 +68,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", required=True, help="serial device or pymavlink URL (udp:..., tcp:...)")
     ap.add_argument("--baud", type=int, default=115200, help="115200 bench USB, 921600 flight build")
-    ap.add_argument("what", choices=["gyro", "level", "batt", "status"])
+    ap.add_argument("what", choices=["gyro", "accel", "level", "batt", "status"])
     ap.add_argument("volts", nargs="?", type=float, help="measured pack voltage for 'batt'")
     a = ap.parse_args()
 
@@ -78,6 +79,16 @@ def main():
     if a.what == "gyro":
         input("Put the aircraft down and do not touch it. Enter to start...")
         ok = command(m, C, [1, 0, 0, 0, 0, 0, 0])
+    elif a.what == "accel":
+        print("Six-position accelerometer calibration. Put the aircraft on each side in any order:")
+        print("level, inverted, left wing down, right wing down, nose up, nose down.")
+        print("Hold each still for ~3 s; the FC reports every side it captured (max 3 minutes).")
+        input("Enter to start...")
+        ok = command(m, C, [0, 0, 0, 0, 1, 0, 0], timeout=200)
+        for ax in "XYZ":
+            print(f"INS_ACCOFFS_{ax} = {get_param(m, 'INS_ACCOFFS_' + ax)}   INS_ACCSCAL_{ax} = {get_param(m, 'INS_ACCSCAL_' + ax)}")
+        if ok:
+            print("Now put the aircraft level, wait ~10 s, and run: calibrate.py ... level")
     elif a.what == "level":
         input("Hold the aircraft in its level-flight attitude (wing level, cruise pitch). Enter to start...")
         ok = command(m, C, [0, 0, 0, 0, 2, 0, 0])
@@ -98,7 +109,8 @@ def main():
         ok = pv is not None and abs(pv.param_value - new) < 1e-3
         print("Result:", "ACCEPTED" if ok else "REJECTED")
     else:
-        for n in ["AHRS_TRIM_ROLL", "AHRS_TRIM_PTCH", "BATT_V_MULT", "BATT_MONITOR", "RC_FS_VERIFIED"]:
+        for n in ["INS_ACCOFFS_X", "INS_ACCOFFS_Y", "INS_ACCOFFS_Z", "INS_ACCSCAL_X", "INS_ACCSCAL_Y", "INS_ACCSCAL_Z",
+                  "AHRS_TRIM_ROLL", "AHRS_TRIM_PTCH", "BATT_V_MULT", "BATT_MONITOR", "RC_FS_VERIFIED"]:
             print(f"{n:16s} {get_param(m, n)}")
         ok = True
     sys.exit(0 if ok else 1)

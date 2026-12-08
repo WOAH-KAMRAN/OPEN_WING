@@ -8,6 +8,8 @@
 #include "ahrs/body_frame.h"
 #include "config/config.h"
 #include "config/pins.h"
+#include "params/params.h"
+#include <mavlink/common/mavlink.h>
 
 static const char *kModeNames[] = {"MANUAL", "FBWA", "STABILIZE", "RTL", "AUTO", "LOITER"};
 const char *modeName(int m) { return (m >= 0 && m < 6) ? kModeNames[m] : "?"; }
@@ -68,6 +70,11 @@ bool Simulation::applySetting(const std::string &s, std::string &err) {
         if (w.size() > 2) rx.fs_throttle = (uint16_t)num(2);
     }
     else if (k == "ibus_errors") rx.byte_error_rate = num(1);
+    else if (k == "imu_accel_error") {  // bias x y z (m/s^2) [scale x y z]
+        if (!need(3)) return false;
+        imu.accel_bias_fixed = Vec3(num(1), num(2), num(3));
+        if (w.size() >= 7) imu.accel_scale_fixed = Vec3(num(4), num(5), num(6));
+    }
     else if (k == "imu_rotation") { imu.mount = mountMatrix(num(1), num(2), num(3)); }
     else if (k == "mag_rotation") { mag.mount = mountMatrix(num(1), num(2), num(3)); }
     else if (k == "vibration") imu.vibration_g = num(1);
@@ -192,6 +199,13 @@ bool Simulation::doAction(const std::string &action, std::string &err) {
         simhal::serial_input_line(b);
         addEvent("cli", b);
     }
+    else if (k == "bench_pose") {  // bench_pose <roll> <pitch>: turn the held aircraft (calibration)
+        if (!ac.held) { err = "bench_pose: aircraft is airborne"; return false; }
+        double r, p_, y;
+        ac.q.toEuler(r, p_, y);
+        ac.q = Quat::fromEuler(num(1) * kDeg, num(2) * kDeg, y);
+        addEvent("pilot", "aircraft placed at roll " + w[1] + " pitch " + (w.size() > 2 ? w[2] : "0"));
+    }
     else if (k == "launch") {
         if (!ac.held) { err = "already airborne"; return false; }
         ac.launch(t, num(1, 11.0), num(2, 8.0), num(3, 1.8));
@@ -221,6 +235,15 @@ bool Simulation::doAction(const std::string &action, std::string &err) {
         if (ch < 1 || ch > 14) { err = "channel must be 1-14"; return false; }
         pilot.set(ch - 1, num(2), 0);
         addEvent("pilot", "channel " + std::to_string(ch) + " -> " + w[2]);
+    }
+    else if (k == "joystick") {  // joystick off | joystick <x pitch fwd> <y roll right> <z throttle 0..1000> <r yaw>
+        if (w.size() > 1 && w[1] == "off") { joy.on = false; addEvent("gcs", "joystick stopped"); }
+        else {
+            if (w.size() < 5) { err = "joystick off | joystick <x> <y> <z> <r> (-1000..1000, z 0..1000)"; return false; }
+            joy.on = true;
+            joy.x = (int)num(1); joy.y = (int)num(2); joy.z = (int)num(3); joy.r = (int)num(4);
+            addEvent("gcs", "joystick " + rest);
+        }
     }
     else if (k == "pilot") {
         if (w.size() >= 2 && w[1] == "off") { pilot.assist = Pilot::OFF; pilot.set(0, 1500, 0); pilot.set(1, 1500, 0); }
@@ -365,6 +388,22 @@ double Simulation::var(const std::string &n, bool &ok) {
     if (n == "north") return ac.pos.x;
     if (n == "east") return ac.pos.y;
     if (n == "dist_home") return std::sqrt(ac.pos.x * ac.pos.x + ac.pos.y * ac.pos.y);
+    if (n.compare(0, 6, "param_") == 0) {   // any firmware parameter, e.g. param_RTL_ALT
+        int i = params::find(n.c_str() + 6);
+        return i >= 0 ? params::get((ParamId)i) : NAN;
+    }
+    if (n == "accel_cal_err") {  // worst error of INS_ACC* against the simulated sensor (g, or scale fraction)
+        Vec3 b = imu.accelBias() * (1.0 / 9.80665), sc = imu.accelScale();
+        const double ob[3] = {b.x, b.y, b.z}, ss[3] = {sc.x, sc.y, sc.z};
+        const ParamId po[3] = {P_INS_ACCOFFS_X, P_INS_ACCOFFS_Y, P_INS_ACCOFFS_Z};
+        const ParamId ps[3] = {P_INS_ACCSCAL_X, P_INS_ACCSCAL_Y, P_INS_ACCSCAL_Z};
+        double e = 0;
+        for (int i = 0; i < 3; i++) {
+            e = std::max(e, std::fabs(params::get(po[i]) - ob[i]));
+            e = std::max(e, std::fabs(params::get(ps[i]) * ss[i] - 1.0));
+        }
+        return e;
+    }
     if (n == "alpha") return ac.alpha / kDeg;
     if (n == "motor") return ac.motor;
     if (n == "bat_v") return ac.bat_voltage;
@@ -555,6 +594,20 @@ void Simulation::tick(uint64_t now_us) {
     mag.update(dt, ac.q.toMat().transpose() * env.magFieldNED(), ac.bat_current, rng);
     gps.tick(t, dt, ac.pos, ac.vel, rng);
     rx.tick(t, dt, rng);
+    if (joy.on && t >= joy.next) {
+        joy.next = t + 0.1;
+        uint8_t b[MAVLINK_MAX_PACKET_LEN];
+        mavlink_message_t m;
+        if (t >= joy.next_hb) {
+            joy.next_hb = t + 1.0;
+            mavlink_msg_heartbeat_pack_chan(254, MAV_COMP_ID_MISSIONPLANNER, MAVLINK_COMM_2, &m, MAV_TYPE_GCS,
+                                            MAV_AUTOPILOT_INVALID, 0, 0, MAV_STATE_ACTIVE);
+            simhal::serial_input_bytes(b, mavlink_msg_to_send_buffer(b, &m));
+        }
+        mavlink_msg_manual_control_pack_chan(254, MAV_COMP_ID_MISSIONPLANNER, MAVLINK_COMM_2, &m, 1, joy.x, joy.y,
+                                             joy.z, joy.r, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        simhal::serial_input_bytes(b, mavlink_msg_to_send_buffer(b, &m));
+    }
 
     if (slow_tick) {
         detectFirmwareChanges();

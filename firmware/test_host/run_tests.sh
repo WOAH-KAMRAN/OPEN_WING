@@ -9,7 +9,7 @@ mkdir -p build
 g++ -std=gnu++17 -O1 -Wall -Wextra -Wno-unused-parameter -Wno-address-of-packed-member \
     -I stubs -I "$SRC" -I ../lib/mavlink \
     tests.cpp tests_safety.cpp \
-    "$SRC"/sensors/battery.cpp "$SRC"/params/params.cpp "$SRC"/comms/command_router.cpp \
+    "$SRC"/sensors/battery.cpp "$SRC"/sensors/accel_cal.cpp "$SRC"/params/params.cpp "$SRC"/comms/command_router.cpp \
     "$SRC"/comms/mavlink_link.cpp "$SRC"/comms/cli.cpp "$SRC"/system/log.cpp \
     "$SRC"/navigation/nav_math.cpp "$SRC"/navigation/l1_controller.cpp \
     "$SRC"/navigation/rtl.cpp "$SRC"/navigation/auto_mode.cpp \

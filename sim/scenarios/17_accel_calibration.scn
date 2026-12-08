@@ -1,0 +1,34 @@
+name Six-position accelerometer calibration, then level trim and flight
+description The IMU has a large accelerometer error (bias 0.6/-0.4/0.8 m/s^2, scale +4/-3/+5 %). CAL ACCEL: the aircraft is put on each of its six sides in turn (with a moving phase between them that must not be captured). The FC must capture all six faces, store INS_ACCOFFS_* / INS_ACCSCAL_* matching the sensor within 0.01, then (after the attitude estimate has settled, ~10 s) CAL LEVEL and a normal FBWA flight with a small attitude error.
+duration 120
+seed 17
+set imu_accel_error 0.6 -0.4 0.8 1.04 0.97 1.05
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
+at 7    cli CAL ACCEL
+at 8    bench_pose 0 0
+at 12   bench_pose 30 20
+at 13   bench_pose 180 0
+at 17   bench_pose 90 0
+at 21   bench_pose -90 0
+at 25   bench_pose 0 89.9
+at 29   bench_pose 0 -89.9
+at 33   bench_pose 0 0
+at 45   cli CAL LEVEL
+at 50   arm_gesture
+at 54   throttle 1700 over 1
+at 55.5 launch 11 8
+at 56   pitch 1650
+when alt > 30 : pitch 1500
+at 80   roll 1800
+at 86   roll 1500
+
+assert log "Accel cal done" 25 34
+assert at 34 accel_cal_err < 0.01
+assert log "Level trim" 45 49
+assert log "ARMED" 50 54
+assert always 60 end roll_err > -5 and roll_err < 5
+assert always 60 end pitch_err > -5 and pitch_err < 5
+assert no_crash
