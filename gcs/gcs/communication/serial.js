@@ -9,7 +9,7 @@ class SerialConnection {
     this.keepReading = false;
   }
 
-  async connect() {
+  async connect(baudRate = 115200) {
     if (this.connected) return true;
 
     if (!navigator.serial) {
@@ -23,7 +23,7 @@ class SerialConnection {
     try {
       this.port = await navigator.serial.requestPort();
       console.log('SerialConnection: Port selected');
-      await this.port.open({ baudRate: 115200 });
+      await this.port.open({ baudRate });
       console.log('SerialConnection: Port opened');
       this.connected = true;
       this.keepReading = true;

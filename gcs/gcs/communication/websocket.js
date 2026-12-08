@@ -10,6 +10,7 @@ class WebSocketConnection {
 
   connect(url) {
     if (this.connected) return true;
+    this.manualClose = false;
 
     try {
       this.ws = new WebSocket(url);
@@ -31,7 +32,7 @@ class WebSocketConnection {
 
       this.ws.onclose = () => {
         this.connected = false;
-        this.scheduleReconnect(url);
+        if (!this.manualClose) this.scheduleReconnect(url);
       };
 
       return true;
@@ -42,6 +43,7 @@ class WebSocketConnection {
   }
 
   disconnect() {
+    this.manualClose = true;
     this.clearReconnect();
     this.connected = false;
 

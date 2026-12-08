@@ -1,0 +1,8 @@
+name GCS end-to-end bench (aircraft on the ground)
+description Used by gcs/tests/sim_e2e.mjs: the web GCS code connects over the simulator's WebSocket bridge and exercises telemetry, parameters, mission, modes, arming, calibration and the shell.
+duration 120
+seed 1
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 6    rc_link off
+at 7    rc_link on

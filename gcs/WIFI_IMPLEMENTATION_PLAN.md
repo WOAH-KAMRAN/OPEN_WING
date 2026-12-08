@@ -1,5 +1,7 @@
 # WiFi Implementation Plan for ESP32 Firmware
 
+> Superseded: the firmware and the GCS now use MAVLink (see `README.md`). Kept for reference.
+
 ## Overview
 Plan to add WiFi support to the ESP32 firmware for wireless telemetry using the new OpenWing protocol.
 

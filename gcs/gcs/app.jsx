@@ -1,131 +1,85 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useReducer } from 'react';
 import { createRoot } from 'react-dom/client';
 import SerialConnection from './communication/serial';
 import WebSocketConnection from './communication/websocket';
-import ProtocolParser from './telems/protocol_parser';
-import StateManager from './telems/state_manager';
+import { Vehicle } from './mavlink/vehicle';
 import Dashboard from './app/dashboard/index';
-import PIDPanel from './app/pid_panel/index';
-import CompassView from './app/compass/index';
 import MapView from './app/map/index';
+import ParamsView from './app/params/index';
+import CalibrationView from './app/calibration/index';
+import ConsoleView from './app/console/index';
+import StatusBar from './app/statusbar';
 import './styles.css';
+
+const TABS = [
+  ['dashboard', 'Flight'], ['map', 'Map & Mission'], ['params', 'Parameters'],
+  ['calibration', 'Calibration'], ['console', 'Messages & Console'],
+];
 
 const App = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [connectionType, setConnectionType] = useState('serial');
+  const [connectionType, setConnectionType] = useState('sim');
   const [connected, setConnected] = useState(false);
-  const [wifiUrl, setWifiUrl] = useState('ws://192.168.4.1:8080');
+  const [baud, setBaud] = useState(115200);
   const [simUrl, setSimUrl] = useState('ws://localhost:8080');
+  const [bridgeUrl, setBridgeUrl] = useState('ws://localhost:8765');
   const [systemTime, setSystemTime] = useState('');
+  const [, render] = useReducer(x => x + 1, 0);
 
-  const stateManagerRef = React.useRef(new StateManager());
-  const parserRef = React.useRef(new ProtocolParser('firmware'));
-  const serialRef = React.useRef(null);
-  const wsRef = React.useRef(null);
+  const transportRef = useRef(null);
+  const vehicleRef = useRef(null);
+  const dirtyRef = useRef(false);
 
-  const state = stateManagerRef.current.getState();
-
+  // Telemetry arrives at up to ~50 messages/s: redraw at most 10 times a second.
   useEffect(() => {
-    serialRef.current = new SerialConnection(handleData, handleError);
-    wsRef.current = new WebSocketConnection(handleData, handleError);
-
-    const unsubscribe = stateManagerRef.current.subscribe(() => forceUpdate());
-
-    const clock = setInterval(() => {
-      const now = new Date();
-      setSystemTime(now.toLocaleTimeString('en-US', { hour12: false }));
-    }, 1000);
-
-    return () => {
-      unsubscribe();
-      serialRef.current?.disconnect();
-      wsRef.current?.disconnect();
-      clearInterval(clock);
-    };
+    const t = setInterval(() => { if (dirtyRef.current) { dirtyRef.current = false; render(); } }, 100);
+    const clock = setInterval(() => setSystemTime(new Date().toLocaleTimeString('en-US', { hour12: false })), 1000);
+    return () => { clearInterval(t); clearInterval(clock); disconnect(); };
   }, []);
 
-  const [, forceUpdate] = React.useReducer(x => x + 1, 0);
-
-  const handleData = (data) => {
-    parserRef.current.feed(data);
-    const packets = parserRef.current.parse();
-    packets.forEach(packet => {
-      stateManagerRef.current.update(packet);
-    });
+  const makeVehicle = (write) => {
+    const v = new Vehicle(write);
+    v.subscribe(() => { dirtyRef.current = true; });
+    v.start();
+    vehicleRef.current = v;
+    return v;
   };
 
-  const handleError = (error) => {
-    console.error('Connection error:', error);
+  const onError = (e) => {
+    console.error('Connection error:', e);
+    disconnect();
+  };
+
+  const connect = async () => {
+    let transport;
+    let v;
+    const onData = (bytes) => v && v.receive(bytes);
+    if (connectionType === 'serial') {
+      transport = new SerialConnection(onData, onError);
+      v = makeVehicle((b) => transport.write(b));
+      if (!(await transport.connect(baud))) { v.stop(); vehicleRef.current = null; return; }
+    } else {
+      transport = new WebSocketConnection(onData, onError);
+      v = makeVehicle((b) => transport.write(b));
+      transport.connect(connectionType === 'sim' ? simUrl : bridgeUrl);
+    }
+    transportRef.current = transport;
+    setConnected(true);
+    render();
+  };
+
+  function disconnect() {
+    vehicleRef.current?.stop();
+    transportRef.current?.disconnect();
+    transportRef.current = null;
     setConnected(false);
-  };
+  }
 
-  const handleConnect = async () => {
-    if (connectionType === 'serial') {
-      parserRef.current.setProtocol('firmware');
-      const success = await serialRef.current.connect();
-      setConnected(success);
-    } else if (connectionType === 'sim') {
-      // SITL simulator (sim/, --ws PORT) streams the firmware's 64-byte telemetry packets
-      parserRef.current.setProtocol('firmware');
-      const success = wsRef.current.connect(simUrl);
-      setConnected(success);
-    } else {
-      parserRef.current.setProtocol('new');
-      const success = wsRef.current.connect(wifiUrl);
-      setConnected(success);
-    }
-  };
-
-  const handleDisconnect = () => {
-    if (connectionType === 'serial') {
-      serialRef.current.disconnect();
-    } else {
-      wsRef.current.disconnect();
-    }
-    setConnected(false);
-  };
-
-  const handleSetPid = (axis, p, i, d) => {
-    const packet = parserRef.current.encodeSetPid(axis, p, i, d);
-    if (connectionType === 'serial') {
-      serialRef.current.write(packet);
-    } else {
-      wsRef.current.write(packet);
-    }
-  };
-
-  const handleGetPid = (axis) => {
-    const packet = parserRef.current.encodeGetPid(axis);
-    if (connectionType === 'serial') {
-      serialRef.current.write(packet);
-    } else {
-      wsRef.current.write(packet);
-    }
-  };
-
-  const handleSetMode = (mode) => {
-    const packet = parserRef.current.encodeSetMode(mode);
-    if (connectionType === 'serial') {
-      serialRef.current.write(packet);
-    } else {
-      wsRef.current.write(packet);
-    }
-  };
-
-  const handleArmDisarm = (arm) => {
-    const packet = parserRef.current.encodeArmDisarm(arm);
-    if (connectionType === 'serial') {
-      serialRef.current.write(packet);
-    } else {
-      wsRef.current.write(packet);
-    }
-  };
-
-  const isStale = stateManagerRef.current.isStale();
-
-  const connectionClass = connected ? 'connected' : 'disconnected';
-  const dotClass = connected ? 'dot dot-green' : isStale ? 'dot dot-red' : 'dot dot-yellow';
-  const statusText = connected ? 'Connected' : isStale ? 'Stale' : 'Disconnected';
+  const vehicle = vehicleRef.current;
+  const state = vehicle?.state;
+  const linkUp = !!state?.link.connected;
+  const dotClass = linkUp ? 'dot dot-green' : connected ? 'dot dot-yellow' : 'dot dot-red';
+  const statusText = linkUp ? `FC ${state.link.sysid}` : connected ? 'Waiting for heartbeat' : 'Disconnected';
 
   return (
     <div className="app-container">
@@ -136,91 +90,81 @@ const App = () => {
           <div className="header-logo">OW</div>
           <div>
             <h1>OpenWing GCS</h1>
-            <div className="header-subtitle">Ground Control Station</div>
+            <div className="header-subtitle">MAVLink ground station</div>
           </div>
         </div>
 
         <div className="header-controls">
           <span className="header-time">{systemTime}</span>
 
-          <select
-            value={connectionType}
-            onChange={(e) => setConnectionType(e.target.value)}
-            className="select"
-          >
-            <option value="serial">USB Serial</option>
-            <option value="wifi">WiFi</option>
-            <option value="sim">Simulator</option>
+          <select value={connectionType} onChange={(e) => setConnectionType(e.target.value)} className="select" disabled={connected}>
+            <option value="sim">Simulator (WebSocket)</option>
+            <option value="bridge">UDP bridge (WebSocket)</option>
+            <option value="serial">USB serial</option>
           </select>
 
           {connectionType === 'sim' && (
-            <input
-              type="text"
-              value={simUrl}
-              onChange={(e) => setSimUrl(e.target.value)}
-              placeholder="ws://localhost:8080"
-              className="inp inp-sm"
-              style={{ width: '180px' }}
-            />
+            <input type="text" value={simUrl} onChange={(e) => setSimUrl(e.target.value)} disabled={connected}
+                   className="inp inp-sm" style={{ width: '180px' }} title="openwing_sim --ws 8080 -r" />
+          )}
+          {connectionType === 'bridge' && (
+            <input type="text" value={bridgeUrl} onChange={(e) => setBridgeUrl(e.target.value)} disabled={connected}
+                   className="inp inp-sm" style={{ width: '180px' }} title="node gcs/bridge/bridge.mjs" />
+          )}
+          {connectionType === 'serial' && (
+            <select value={baud} onChange={(e) => setBaud(Number(e.target.value))} className="select" disabled={connected}
+                    title="115200: esp32_bench / xiao_s3, 921600: esp32_flight">
+              <option value={115200}>115200</option>
+              <option value={921600}>921600</option>
+            </select>
           )}
 
-          {connectionType === 'wifi' && (
-            <input
-              type="text"
-              value={wifiUrl}
-              onChange={(e) => setWifiUrl(e.target.value)}
-              placeholder="ws://192.168.4.1:8080"
-              className="inp inp-sm"
-              style={{ width: '180px' }}
-            />
-          )}
+          <button onClick={connect} disabled={connected} className="btn btn-success">Connect</button>
+          <button onClick={disconnect} disabled={!connected} className="btn btn-danger">Disconnect</button>
 
-          <button
-            onClick={handleConnect}
-            disabled={connected}
-            className="btn btn-success"
-          >
-            Connect
-          </button>
-
-          <button
-            onClick={handleDisconnect}
-            disabled={!connected}
-            className="btn btn-danger"
-          >
-            Disconnect
-          </button>
-
-          <div className={`connection-indicator ${connectionClass}`}>
+          <div className={`connection-indicator ${linkUp ? 'connected' : 'disconnected'}`}>
             <span className={dotClass} />
             <span>{statusText}</span>
           </div>
         </div>
       </header>
 
+      {state && <StatusBar vehicle={vehicle} state={state} />}
+
       <nav className="nav">
-        {['dashboard', 'pid', 'compass', 'map'].map(tab => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`nav-tab${activeTab === tab ? ' active' : ''}`}
-          >
-            {tab === 'dashboard' ? 'Dashboard' : tab === 'pid' ? 'PID Tuning' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+        {TABS.map(([id, label]) => (
+          <button key={id} onClick={() => setActiveTab(id)} className={`nav-tab${activeTab === id ? ' active' : ''}`}>
+            {label}
           </button>
         ))}
       </nav>
 
       <main key={activeTab} className="page-enter">
-        {activeTab === 'dashboard' && <Dashboard state={state} />}
-        {activeTab === 'pid' && <PIDPanel state={state} onSetPid={handleSetPid} onGetPid={handleGetPid} />}
-        {activeTab === 'compass' && <CompassView state={state} />}
-        {activeTab === 'map' && <MapView state={state} />}
+        {!vehicle && (
+          <div className="frame" style={{ padding: 24 }}>
+            <div className="frame-title">Not connected</div>
+            <p className="text-muted" style={{ lineHeight: 1.7 }}>
+              Simulator: <span className="mono">sim/build/openwing_sim --ws 8080 -r -i</span>, then Connect.<br />
+              Aircraft over USB: choose <b>USB serial</b> (Chrome / Edge), 115200 for the bench build.<br />
+              Companion computer / telemetry radio on UDP 14550: run <span className="mono">node gcs/bridge/bridge.mjs</span> and choose <b>UDP bridge</b>.
+            </p>
+          </div>
+        )}
+        {vehicle && activeTab === 'dashboard' && <Dashboard vehicle={vehicle} state={state} />}
+        {vehicle && activeTab === 'map' && <MapView vehicle={vehicle} state={state} />}
+        {vehicle && activeTab === 'params' && <ParamsView vehicle={vehicle} state={state} />}
+        {vehicle && activeTab === 'calibration' && <CalibrationView vehicle={vehicle} state={state} />}
+        {vehicle && activeTab === 'console' && <ConsoleView vehicle={vehicle} state={state} />}
       </main>
 
-      <div className="footer">OpenWing Ground Control Station v1.0.0</div>
+      <div className="footer">
+        OpenWing GCS · MAVLink v2{state?.version ? ` · firmware ${state.version}` : ''}
+        {state ? ` · ${state.link.frames} frames${state.link.crcErrors ? `, ${state.link.crcErrors} CRC errors` : ''}` : ''}
+      </div>
     </div>
   );
 };
+
 
 const container = document.getElementById('root');
 const root = createRoot(container);

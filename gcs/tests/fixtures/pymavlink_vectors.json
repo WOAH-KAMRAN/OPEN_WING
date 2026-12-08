@@ -1,0 +1,68 @@
+[
+ {
+  "name": "HEARTBEAT",
+  "hex": "fd0900000001010000000500000001038104035976",
+  "fields": {
+   "type": 1,
+   "autopilot": 3,
+   "base_mode": 129,
+   "custom_mode": 5,
+   "system_status": 4
+  }
+ },
+ {
+  "name": "ATTITUDE",
+  "hex": "fd1c00000001011e0000d2040000cdcccc3dcdcc4cbe000040400ad7233c0ad7a33c8fc2f53cbac3",
+  "fields": {
+   "time_boot_ms": 1234,
+   "roll": 0.1,
+   "pitch": -0.2,
+   "yaw": 3.0
+  }
+ },
+ {
+  "name": "GLOBAL_POSITION_INT",
+  "hex": "fd1c0000000101210000881300004c52401c44f41705d0dd060050c300007800e2ff05002823eafb",
+  "fields": {
+   "lat": 473977420,
+   "lon": 85455940,
+   "relative_alt": 50000,
+   "hdg": 9000
+  }
+ },
+ {
+  "name": "STATUSTEXT",
+  "hex": "fd1a0000000101fd0000044d6f6465202d3e2052544c20285243206661696c7361666529ec6d",
+  "fields": {
+   "severity": 4,
+   "text": "Mode -> RTL (RC failsafe)"
+  }
+ },
+ {
+  "name": "PARAM_VALUE",
+  "hex": "fd1900000001011600000000484246000c0052544c5f414c5400000000000000000009b5d1",
+  "fields": {
+   "param_id": "RTL_ALT",
+   "param_value": 50.0,
+   "param_count": 70,
+   "param_index": 12
+  }
+ },
+ {
+  "name": "SYS_STATUS",
+  "hex": "fd1f0000000101010000010000000200000003000000f4010c30ffff00000000000000000000000050b6c6",
+  "fields": {
+   "voltage_battery": 12300,
+   "current_battery": -1,
+   "battery_remaining": 80
+  }
+ },
+ {
+  "name": "COMMAND_ACK",
+  "hex": "fd0a00000001014d00009001000000000000ffbe6a53",
+  "fields": {
+   "command": 400,
+   "result": 0
+  }
+ }
+]

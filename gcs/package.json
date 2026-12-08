@@ -1,12 +1,16 @@
 {
   "name": "openwing-gcs",
   "version": "1.0.0",
-  "description": "OpenWing Ground Control Station",
+  "description": "OpenWing Ground Control Station (MAVLink)",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "gen": "python3 tools/gen_mavlink.py",
+    "test": "node tests/codec.test.mjs && node tests/vehicle.test.mjs",
+    "test:sim": "node tests/sim_e2e.mjs && node tests/sim_e2e.mjs --bridge",
+    "bridge": "node bridge/bridge.mjs"
   },
   "dependencies": {
     "leaflet": "^1.9.4",
