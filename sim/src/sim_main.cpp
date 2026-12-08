@@ -34,7 +34,7 @@ static void usage() {
         "  -q, --quiet          only print the final result line\n"
         "  -r, --realtime [X]   run at X times wall-clock speed (default 1)\n"
         "  -i, --interactive    real-time, read commands from stdin (implies -r)\n"
-        "      --ws PORT        serve telemetry to the GCS on ws://localhost:PORT\n"
+        "      --ws PORT        MAVLink for the web GCS on ws://localhost:PORT\n"
         "      --viz [HOST:]PORT  stream live state as JSON over UDP (RViz2: ros2_ws/src/openwing_viz)\n"
         "      --mavlink [HOST:]PORT  MAVLink link to a ground station over UDP (QGroundControl: 14550)\n"
         "      --nvs FILE       persist the simulated flash (NVS) in FILE\n"
@@ -125,18 +125,24 @@ int main(int argc, char **argv) {
     WsBridge ws;
     if (ws_port > 0) {
         if (!ws.start(ws_port, err)) { fprintf(stderr, "websocket: %s\n", err.c_str()); return 2; }
-        sim.radio.on_raw = [&](const uint8_t *d, size_t n) { ws.broadcast(d, n); };
-        printf("GCS telemetry bridge: ws://localhost:%d (GCS: choose 'Simulator' and connect)\n", ws_port);
+        ws.on_rx = [](const uint8_t *d, size_t n) { simhal::serial_input_bytes(d, n); };
+        printf("GCS MAVLink bridge: ws://localhost:%d (web GCS: choose 'Simulator' and connect)\n", ws_port);
+        if (rt_factor <= 0) printf("  tip: add -r (real time), or the GCS will time out\n");
     }
 
     MavlinkUdp mav;
     if (!mav_spec.empty()) {
         if (!mav.start(mav_spec, err)) { fprintf(stderr, "--mavlink: %s\n", err.c_str()); return 2; }
-        simhal::serial_set_mavlink_tap([&](const uint8_t *f, size_t n) { mav.queueFrame(f, n); });
         printf("MAVLink: UDP to %s (QGroundControl listens on 14550 and connects by itself)\n", mav_spec.c_str());
         if (rt_factor <= 0) printf("  tip: add -r (real time), or the GCS will time out\n");
     }
 
+    if (ws_port > 0 || mav.active()) {
+        simhal::serial_set_mavlink_tap([&](const uint8_t *f, size_t n) {
+            if (mav.active()) mav.queueFrame(f, n);
+            if (ws_port > 0) ws.broadcast(f, n);
+        });
+    }
     simhal::serial_set_output([](const std::string &l) { g_sim->onConsoleLine(l); });
     simhal::set_tick_hook([](uint64_t us) { g_sim->tick(us); });
 

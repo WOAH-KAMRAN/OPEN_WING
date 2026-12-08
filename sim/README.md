@@ -63,7 +63,7 @@ openwing_sim [options] <scenario.scn>
   -q, --quiet          only print the verdict line
   -r, --realtime [X]   run at X times wall-clock speed
   -i, --interactive    real-time with commands from stdin (see below)
-      --ws PORT        serve live telemetry to the GCS on ws://localhost:PORT
+      --ws PORT        MAVLink for the web GCS on ws://localhost:PORT (both directions)
       --viz [HOST:]PORT  stream live state as JSON over UDP (RViz2, see tools/viz.sh)
       --mavlink [HOST:]PORT  MAVLink over UDP to a ground station (QGroundControl: 14550)
       --nvs FILE       keep the simulated flash between runs (SAVE/LOAD)
@@ -107,9 +107,9 @@ Lines starting with `!` are simulator actions (listed below), for example:
 ```
 
 To watch it live, start the GCS (`cd gcs && npm run dev`), pick **Simulator** in the
-connection menu and connect to `ws://localhost:8080`. The bridge streams the bytes the
-firmware writes to its telemetry UART. The GCS shows exactly what a telemetry radio
-would receive.
+connection menu and connect to `ws://localhost:8080`. The bridge carries the firmware's
+telemetry-port MAVLink to the browser and the browser's MAVLink back, so the GCS can command,
+set parameters and upload missions, as over a telemetry radio.
 
 ## Scenario language
 

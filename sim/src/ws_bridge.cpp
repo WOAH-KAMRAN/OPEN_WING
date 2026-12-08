@@ -110,12 +110,10 @@ void WsBridge::poll() {
     for (auto &c : clients_) {
         char b[1024];
         ssize_t n;
-        while (c.fd >= 0 && (n = recv(c.fd, b, sizeof b, 0)) > 0) {
-            if (!c.open) c.inbuf.append(b, (size_t)n);
-            else if (n >= 1 && ((uint8_t)b[0] & 0x0F) == 0x8) { close(c.fd); c.fd = -1; }  // close frame
-        }
+        while (c.fd >= 0 && (n = recv(c.fd, b, sizeof b, 0)) > 0) c.inbuf.append(b, (size_t)n);
         if (c.fd >= 0 && n == 0) { close(c.fd); c.fd = -1; }
         if (c.fd >= 0 && !c.open) handshake(c);
+        if (c.fd >= 0 && c.open) parseFrames(c);
     }
     if (!pending_.empty()) {
         std::vector<uint8_t> frame;
@@ -132,6 +130,35 @@ void WsBridge::poll() {
     for (size_t i = 0; i < clients_.size();) {
         if (clients_[i].fd < 0) clients_.erase(clients_.begin() + i);
         else i++;
+    }
+}
+
+// Client frames are always masked (RFC 6455 5.3).
+void WsBridge::parseFrames(Client &c) {
+    std::string &in = c.inbuf;
+    while (in.size() >= 2) {
+        uint8_t b0 = (uint8_t)in[0], b1 = (uint8_t)in[1];
+        size_t hdr = 2;
+        uint64_t len = b1 & 0x7F;
+        if (len == 126) { if (in.size() < 4) return; len = (uint8_t)in[2] << 8 | (uint8_t)in[3]; hdr = 4; }
+        else if (len == 127) {
+            if (in.size() < 10) return;
+            len = 0;
+            for (int i = 0; i < 8; i++) len = len << 8 | (uint8_t)in[2 + i];
+            hdr = 10;
+        }
+        bool masked = b1 & 0x80;
+        if (len > 1 << 20) { close(c.fd); c.fd = -1; return; }
+        size_t need = hdr + (masked ? 4 : 0) + (size_t)len;
+        if (in.size() < need) return;
+        std::vector<uint8_t> payload(len);
+        const uint8_t *mask = (const uint8_t *)in.data() + hdr;
+        const uint8_t *p = (const uint8_t *)in.data() + hdr + (masked ? 4 : 0);
+        for (size_t i = 0; i < len; i++) payload[i] = masked ? p[i] ^ mask[i & 3] : p[i];
+        in.erase(0, need);
+        uint8_t op = b0 & 0x0F;
+        if (op == 0x8) { close(c.fd); c.fd = -1; return; }
+        if ((op == 0x1 || op == 0x2 || op == 0x0) && on_rx && !payload.empty()) on_rx(payload.data(), payload.size());
     }
 }
 
