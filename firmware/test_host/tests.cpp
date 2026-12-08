@@ -13,6 +13,7 @@
 #include "navigation/navigation.h"
 #include "sensors/gps.h"
 #include "io/ibus.h"
+#include "io/rc_switches.h"
 #include "control/altitude_controller.h"
 #include "navigation/wind_estimator.h"
 
@@ -427,6 +428,54 @@ static void test_gps_link() {
     }
 }
 
+static void test_rc_switches() {
+    printf("RC mode / RTL switches\n");
+    CHECK(modeSwitchBand(1000) == 0 && modeSwitchBand(1230) == 0 && modeSwitchBand(1231) == 1 &&
+          modeSwitchBand(1500) == 3 && modeSwitchBand(1749) == 4 && modeSwitchBand(1750) == 5 &&
+          modeSwitchBand(2000) == 5, "band limits");
+
+    uint16_t ch[14];
+    for (auto &c : ch) c = 1500;
+    RcSwitches sw;
+    RcSwitchConfig cfg;   // defaults: MANUAL FBWA FBWA STABILIZE STABILIZE FBWA
+    sw.configure(cfg);
+    FlightMode m = MANUAL;
+
+    // Defaults keep the old mapping of a 3-position switch.
+    ch[5] = 1000; CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == MANUAL, "1000 -> MANUAL (%d)", m);
+    ch[5] = 1500; CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == STABILIZE, "1500 -> STABILIZE (%d)", m);
+    ch[5] = 2000; CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == FBWA, "2000 -> FBWA (%d)", m);
+    CHECK(sw.update(ch, &m) == RcSwitches::Event::NONE, "no change -> no event (edge triggered)");
+    ch[5] = 1300; CHECK(sw.update(ch, &m) == RcSwitches::Event::NONE, "band change with the same mode -> no event");
+    sw.invalidate(); CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == FBWA, "invalidate re-applies");
+
+    // RTL / LOITER / AUTO on the switch.
+    cfg.band_mode[0] = 11; cfg.band_mode[3] = 12; cfg.band_mode[5] = 10;
+    sw.configure(cfg);
+    ch[5] = 1000; CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == RTL, "FLTMODE1=11 -> RTL (%d)", m);
+    ch[5] = 1500; CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == LOITER, "FLTMODE4=12 -> LOITER (%d)", m);
+    ch[5] = 2000; CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == AUTO, "FLTMODE6=10 -> AUTO (%d)", m);
+    cfg.band_mode[5] = 7;  // not a supported ArduPlane mode -> MANUAL
+    sw.configure(cfg);
+    CHECK(sw.update(ch, &m) == RcSwitches::Event::MODE && m == MANUAL, "unsupported mode number -> MANUAL (%d)", m);
+
+    // Dedicated RTL switch on channel 7 with hysteresis.
+    RcSwitches r;
+    RcSwitchConfig rc;
+    rc.rtl_ch = 7;
+    r.configure(rc);
+    ch[5] = 1400; ch[6] = 1000;
+    CHECK(r.update(ch, &m) == RcSwitches::Event::MODE && m == FBWA, "mode switch works with RTL switch off");
+    ch[6] = 1900; CHECK(r.update(ch, &m) == RcSwitches::Event::RTL_ON && m == RTL, "RTL switch on");
+    ch[5] = 1000; CHECK(r.update(ch, &m) == RcSwitches::Event::NONE, "mode switch ignored while RTL switch on");
+    ch[6] = 1500; CHECK(r.update(ch, &m) == RcSwitches::Event::NONE && r.rtlSwitchOn(), "hysteresis: 1500 keeps RTL");
+    ch[6] = 1100; CHECK(r.update(ch, &m) == RcSwitches::Event::RTL_OFF && m == MANUAL, "RTL off -> mode switch position (%d)", m);
+    CHECK(r.update(ch, &m) == RcSwitches::Event::NONE, "no repeat after RTL off");
+    // Switch already on at power-up / after a config change: RTL requested once.
+    RcSwitches r2; r2.configure(rc); ch[6] = 2000;
+    CHECK(r2.update(ch, &m) == RcSwitches::Event::RTL_ON, "RTL switch on at start");
+}
+
 static void make_ibus(uint8_t *f, const uint16_t ch[14]) {
     f[0] = 0x20;
     f[1] = 0x40;
@@ -668,6 +717,7 @@ int main() {
     test_auto_mission();
     test_gps_parser();
     test_gps_link();
+    test_rc_switches();
     test_ibus();
     test_altitude_controller();
     test_pwm_math();

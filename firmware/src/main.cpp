@@ -21,6 +21,7 @@
 #include "io/ibus.h"
 #include "io/pwm.h"
 #include "io/i2c_bus.h"
+#include "io/rc_switches.h"
 #include "navigation/navigation.h"
 #include "navigation/rtl.h"
 #include "navigation/auto_mode.h"
@@ -122,6 +123,7 @@ std::atomic<float> g_home_alt_msl{0.0f};
 std::atomic<float> g_ahrs_speed{0.0f};
 std::atomic<float> g_ahrs_dvdt{0.0f};   // m/s^2, airspeed rate (forward acceleration)
 WindEstimator wind_est;   // medium-frequency task only (GPS block)
+RcSwitches rc_switches;   // medium-frequency task only (applyParams runs there too)
 std::atomic<int>  g_mode{MANUAL};         // mirror of the active mode for other tasks
 std::atomic<float> g_target_alt{0.0f};
 std::atomic<uint8_t> g_rtl_state{0};
@@ -338,6 +340,12 @@ static void applyParams() {
     rc.flare_pitch = params::get(P_LAND_FLARE_PTCH);
     rc.loiter_radius = params::get(P_WP_LOITER_RAD);
     rtl_mode.setConfig(rc);
+    RcSwitchConfig sc;
+    sc.mode_ch = (uint8_t)params::getInt(P_FLTMODE_CH);
+    const ParamId fm[6] = {P_FLTMODE1, P_FLTMODE2, P_FLTMODE3, P_FLTMODE4, P_FLTMODE5, P_FLTMODE6};
+    for (int i = 0; i < 6; i++) sc.band_mode[i] = (int8_t)params::getInt(fm[i]);
+    sc.rtl_ch = (uint8_t)params::getInt(P_RTL_SW_CH);
+    rc_switches.configure(sc);
     BatteryConfig bc;
     bc.monitor = params::getInt(P_BATT_MONITOR);
     bc.v_mult = params::get(P_BATT_V_MULT);
@@ -441,12 +449,6 @@ static void batteryAction(const char *why, bool land) {
     if (land) rtl_mode.requestLand();
 }
 
-static FlightMode switchModeFromRC(uint16_t ch) {
-    if (ch < 1300) return MANUAL;
-    if (ch < 1500) return FBWA;
-    if (ch < 1700) return STABILIZE;
-    return FBWA;
-}
 
 static bool tryArm(const IBUSData &rc, bool rc_lost) {
     const bool checks = params::getInt(P_ARMING_CHECK) == 1;
@@ -672,7 +674,6 @@ void mediumFrequencyTask(void *parameter) {
     uint32_t rc_lost_since = 0;
     bool rc_lost_timing = false;
     bool rc_prev_lost = true, rc_ever_valid = false;
-    int last_switch_mode = -1;  // -1 = re-apply switch position on next valid RC
     uint32_t gps_last_valid_time = 0;
     bool gps_ever_valid = false;
     uint32_t last_mag_retry = 0;
@@ -731,7 +732,7 @@ void mediumFrequencyTask(void *parameter) {
             if (g_rc_failsafe) {
                 g_rc_failsafe = false;
                 setFailsafeOverride(false);
-                last_switch_mode = -1;  // pilot regains control via the mode switch
+                rc_switches.invalidate();  // pilot regains control via the mode switch
                 LOG_NOTICE("RC restored");
             }
         }
@@ -752,10 +753,12 @@ void mediumFrequencyTask(void *parameter) {
             enterMode(MANUAL, "IMU failure");
         }
         if (!rc_lost && !g_rc_failsafe) {
-            FlightMode sw = switchModeFromRC(rc.channels[5]);
-            if ((int)sw != last_switch_mode) {
-                last_switch_mode = sw;
-                enterMode(sw, "RC switch");
+            FlightMode sw = MANUAL;
+            switch (rc_switches.update(rc.channels, &sw)) {
+                case RcSwitches::Event::MODE: enterMode(sw, "RC switch"); break;
+                case RcSwitches::Event::RTL_ON: if (active_mode != RTL) enterMode(RTL, "RTL switch"); break;
+                case RcSwitches::Event::RTL_OFF: enterMode(sw, "RTL switch off"); break;
+                case RcSwitches::Event::NONE: break;
             }
         }
         Command cmd;
@@ -823,7 +826,7 @@ void mediumFrequencyTask(void *parameter) {
                 if (isNavMode(active_mode)) {
                     enterMode(FBWA, "GPS failsafe");
                     if (g_rc_failsafe) setFailsafeOverride(true);
-                    else last_switch_mode = -1;
+                    else rc_switches.invalidate();
                 }
             }
         } else if (g_gps_valid) {

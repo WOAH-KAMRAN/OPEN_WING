@@ -1,0 +1,32 @@
+name RTL and LOITER from transmitter switches
+description FLTMODE6 = RTL (11) puts RTL on the high position of the mode switch, FLTMODE4 = LOITER (12) on the middle. A separate RTL switch on channel 7 (RTL_SW_CH 7) overrides the mode switch while it is on and hands back to the mode switch position when it is off.
+duration 150
+seed 16
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500 ; channel 7 1000
+at 1    cli PARAM SET FLTMODE6 11
+at 1.2  cli PARAM SET FLTMODE4 12
+at 1.4  cli PARAM SET RTL_SW_CH 7
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
+at 12   arm_gesture
+at 16   throttle 1700 over 1
+at 17.5 launch 11 8
+at 18   pitch 1650
+when alt > 30 : pitch 1500 ; pilot heading 90 alt 60
+at 45   pilot off ; sticks 1500 1500 1600 1500 ; switch high
+at 80   switch fbwa
+at 85   switch stabilize
+at 100  channel 7 1900
+at 130  channel 7 1000
+
+assert log "Mode -> RTL (RC switch)" 45 46
+assert eventually 45 80 dist_home < 120
+assert log "Mode -> FBWA (RC switch)" 80 81
+assert log "Mode -> LOITER (RC switch)" 85 86
+assert always 87 99 mode == LOITER
+assert log "Mode -> RTL (RTL switch)" 100 101
+assert always 101 129 mode == RTL
+assert log "Mode -> LOITER (RTL switch off)" 130 131
+assert always 25 end alt > 20
+assert no_crash

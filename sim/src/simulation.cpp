@@ -210,10 +210,17 @@ bool Simulation::doAction(const std::string &action, std::string &err) {
     else if (k == "switch") {
         if (w.size() < 2) { err = "switch manual|fbwa|stabilize|<us>"; return false; }
         std::string s = w[1];
-        double us = s == "manual" ? 1000 : s == "fbwa" ? 1400 : s == "stabilize" ? 1600 : s == "fbwa_high" ? 1900 : atof(s.c_str());
+        double us = s == "manual" ? 1000 : s == "fbwa" ? 1400 : s == "stabilize" ? 1600 : (s == "fbwa_high" || s == "high") ? 1900 : atof(s.c_str());
         if (us < 800) { err = "bad switch position"; return false; }
         pilot.set(5, us, 0);
         addEvent("pilot", "mode switch -> " + s);
+    }
+    else if (k == "channel") {  // channel <1-14> <us>: any transmitter channel (switches)
+        if (w.size() < 3) { err = "channel <1-14> <us>"; return false; }
+        int ch = (int)num(1);
+        if (ch < 1 || ch > 14) { err = "channel must be 1-14"; return false; }
+        pilot.set(ch - 1, num(2), 0);
+        addEvent("pilot", "channel " + std::to_string(ch) + " -> " + w[2]);
     }
     else if (k == "pilot") {
         if (w.size() >= 2 && w[1] == "off") { pilot.assist = Pilot::OFF; pilot.set(0, 1500, 0); pilot.set(1, 1500, 0); }

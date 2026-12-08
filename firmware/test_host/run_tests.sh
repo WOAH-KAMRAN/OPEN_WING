@@ -14,7 +14,7 @@ g++ -std=gnu++17 -O1 -Wall -Wextra -Wno-unused-parameter -Wno-address-of-packed-
     "$SRC"/navigation/nav_math.cpp "$SRC"/navigation/l1_controller.cpp \
     "$SRC"/navigation/rtl.cpp "$SRC"/navigation/auto_mode.cpp \
     "$SRC"/navigation/loiter.cpp "$SRC"/navigation/navigation.cpp "$SRC"/navigation/wind_estimator.cpp \
-    "$SRC"/sensors/gps.cpp "$SRC"/io/ibus.cpp \
+    "$SRC"/sensors/gps.cpp "$SRC"/io/ibus.cpp "$SRC"/io/rc_switches.cpp \
     "$SRC"/control/altitude_controller.cpp \
     -o build/tests
 ./build/tests

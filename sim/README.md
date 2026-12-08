@@ -176,7 +176,8 @@ or `true`/`false`. Checks are evaluated every 10 ms of simulated time.
 | `roll\|pitch\|throttle\|yaw <us> [over <s>]` | move one stick, optionally ramped |
 | `ch <n> <us> [over <s>]` | any IBUS channel (1-based) |
 | `center` | centre aileron, elevator and rudder |
-| `switch manual\|fbwa\|stabilize\|<us>` | mode switch (CH6) |
+| `switch manual\|fbwa\|stabilize\|high\|<us>` | mode switch (CH6: 1000 / 1400 / 1600 / 1900 us; modes per `FLTMODE1-6`) |
+| `channel <1-14> <us>` | any transmitter channel, e.g. an RTL switch (`RTL_SW_CH`) |
 | `pilot heading <deg> [alt <m>]` / `pilot off` | simple human-pilot model that flies FBWA sticks to a heading/altitude |
 | `arm_gesture` / `disarm_gesture` | throttle low + full right / left rudder for 2.6 s |
 | `rc_link on\|off` | transmitter link (what the receiver then sends: `set rx_failsafe`) |

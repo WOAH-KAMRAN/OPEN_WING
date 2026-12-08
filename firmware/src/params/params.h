@@ -51,6 +51,15 @@
     X(LAND_SINK,       1.5f,    0.5f,    4.0f,   0) /* m/s spiral descent */                \
     X(LAND_FLARE_ALT,  4.0f,    1.0f,    15.0f,  0) /* m: motor off, wings level */         \
     X(LAND_FLARE_PTCH, 0.05f,  -0.1f,    0.2f,   0) /* rad pitch while gliding in */        \
+    /* Transmitter switches (mode numbers: 0 MANUAL 2 STABILIZE 5 FBWA 10 AUTO 11 RTL 12 LOITER) */ \
+    X(FLTMODE_CH,      6.0f,    1.0f,    14.0f,  0) /* mode switch channel */           \
+    X(FLTMODE1,        0.0f,    0.0f,    12.0f,  0) /*        <= 1230 us */                \
+    X(FLTMODE2,        5.0f,    0.0f,    12.0f,  0) /* 1231 - 1360 us */                   \
+    X(FLTMODE3,        5.0f,    0.0f,    12.0f,  0) /* 1361 - 1490 us */                   \
+    X(FLTMODE4,        2.0f,    0.0f,    12.0f,  0) /* 1491 - 1620 us */                   \
+    X(FLTMODE5,        2.0f,    0.0f,    12.0f,  0) /* 1621 - 1749 us */                   \
+    X(FLTMODE6,        5.0f,    0.0f,    12.0f,  0) /*        >= 1750 us */                \
+    X(RTL_SW_CH,       0.0f,    0.0f,    14.0f,  0) /* RTL switch channel (>1800 us), 0 none */ \
     /* GPS */                                                                               \
     X(GPS_TYPE,        1.0f,    0.0f,    1.0f,   PF_REBOOT) /* 0 NMEA as-is, 1 u-blox: configure */ \
     X(GPS_RATE_HZ,     5.0f,    1.0f,    10.0f,  PF_REBOOT) /* u-blox navigation rate */    \
