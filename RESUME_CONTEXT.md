@@ -418,3 +418,25 @@ FlightGear later: same stream or JSBSim <output type="FLIGHTGEAR">.
 - Sim summary.json loiter_radius / rtl_alt_min and the RViz circle now read the configured values.
 - Sim, scenario 02 worst overshoot per corner: default 49/3/4 m, period 12 → 41/4/2, bank 40° → 41/15/10.
 - Branch pushed over SSH (the https remote has no credentials here): git push git@github.com:WOAH-KAMRAN/OPEN_WING.git
+
+## 17. Remaining Phase 0 gaps, QGC polish, web GCS on MAVLink (2026-12-08/09, committed, not pushed)
+
+- 3dc348e GPS (finding 10): baud detection 9600/115200/38400/57600/230400, UBX config to 115200 + `GPS_RATE_HZ`
+  + airborne model (M8 CFG-* and M9/M10 VALSET), retried until ACK, NMEA fallback, re-detect after 2 s silence.
+  Params `GPS_TYPE`, `GPS_RATE_HZ` (reboot). Sim GPS module answers UBX (`set gps_model m8|m10|nmea`,
+  `gps_power_cycle`); scenarios 14, 15.
+- f404977 Switches (finding 9): `FLTMODE_CH`, `FLTMODE1-6` (six PWM bands), `RTL_SW_CH`; edge-triggered
+  (`io/rc_switches.*`). Scenario 16.
+- 7a92a02 Mission saved to NVS while disarmed (`navigation/mission_store.*`), restored at boot. TECS and dead
+  reckoning removed (unused).
+- f329c84 Six-position accel cal (`sensors/accel_cal.*`, `INS_ACCOFFS_*`/`INS_ACCSCAL_*`, CLI `CAL ACCEL`,
+  MAVLink PREFLIGHT_CALIBRATION p5=1); AVAILABLE_MODES/CURRENT_MODE; MANUAL_CONTROL joystick only with
+  `RC_GCS_JOY 1` and no RC link. Scenarios 17, 18.
+- Sim `--ws` bridge carries raw MAVLink both ways (sim_main serial tap feeds UDP link and WebSocket).
+- Web GCS (`gcs/`) rewritten on MAVLink: generated `messages.js`/`param_meta.js` from the firmware's headers and
+  params.h (`npm run gen`), own codec + `Vehicle` store, pages Flight/Map & Mission/Parameters/Calibration/
+  Messages & Console, `bridge/bridge.mjs` (UDP 14550 <-> ws 8765). Old protocol removed.
+- Results: host 338/0, sim 17 PASS + 1 XFAIL, `npm test` 54/0, `npm run test:sim` 20/0 direct and via bridge,
+  `npm run build` OK, firmware envs build. JSBSim suites not re-run.
+- Not done (needs hardware or a person at a browser): web GCS over Web Serial on the bench, real u-blox ACK,
+  accel cal on the airframe, QGC virtual joystick by hand.

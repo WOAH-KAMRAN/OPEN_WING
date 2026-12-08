@@ -155,9 +155,10 @@ firmware/test_host/run_tests.sh
 
 `sim/` runs the unmodified firmware on your PC against register-level sensor models, a
 simulated receiver, GPS and servos, and a 6-DOF flight model with wind and turbulence.
-13 scenarios cover FBWA, AUTO missions, RC/GPS/IMU failsafes, arming safety and rough
-air. Each run produces an interactive HTML flight report. It can also be flown
-interactively (the old GCS telemetry bridge is idle until the GCS speaks MAVLink).
+18 scenarios cover FBWA, AUTO missions, RC/GPS/IMU failsafes, arming safety, rough
+air, GPS configuration, transmitter switches, calibration and GCS joystick flying. Each
+run produces an interactive HTML flight report. It can also be flown interactively and
+watched or commanded from the web GCS (`gcs/`, MAVLink).
 
 ```bash
 cd sim && make && ./run_all.sh

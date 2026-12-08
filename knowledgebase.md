@@ -158,8 +158,7 @@ AUTO / RTL / LOITER (50 Hz)
 - Navigation modes need IMU + GPS fix + baro, and RTL also needs home. Otherwise the request is refused.
 - Altitudes are **metres above the arming point**: the barometer is re-zeroed at arming.
 
-> Note: `control/tecs.cpp` (Total Energy Control) exists but **is not used**. Altitude is handled by the
-> simpler `AltitudeController`.
+> Altitude is handled by the `AltitudeController`. The unused TECS code was removed.
 
 ### 4.5 Arming (deliberately strict)
 
@@ -181,15 +180,21 @@ AUTO / RTL / LOITER (50 Hz)
 
 ### 4.7 RC channels and mode switch
 
-CH1 aileron, CH2 elevator, CH3 throttle, CH4 rudder, CH5 aux, **CH6 mode switch**: below 1300 MANUAL,
-1300–1700 FBWA, above 1700 STABILIZE. The switch is **edge-triggered**: a mode set from the CLI or QGC stays
-until you *move* the switch.
+CH1 aileron, CH2 elevator, CH3 throttle, CH4 rudder. The **mode switch** is on `FLTMODE_CH` (default CH6) and
+has six positions like ArduPilot's (PWM bands split at 1230/1360/1490/1620/1749 µs). `FLTMODE1`–`FLTMODE6` set
+the mode for each band (default MANUAL, FBWA, FBWA, STABILIZE, STABILIZE, FBWA; any of MANUAL, STABILIZE, FBWA,
+AUTO, RTL, LOITER). An optional **RTL switch** (`RTL_SW_CH`, 0 = off) triggers RTL above 1800 µs; moving it back
+below 1200 µs restores the mode switch's mode. Both are **edge-triggered**: a mode set from the CLI or a GCS stays
+until you *move* a switch.
+
+With no receiver link and `RC_GCS_JOY 1`, a GCS joystick (MANUAL_CONTROL, e.g. QGC's virtual joystick) flies the
+plane. Modes then come from the GCS, and if the joystick stops for 0.5 s the RC-loss failsafe runs.
 
 ### 4.8 Parameters
 
 These are defined in `firmware/src/params/params.h`, saved in flash (NVS), and editable from QGC, the CLI
-(`PARAM SET name value`) or MAVROS. There are 42: PID gains, AHRS trims, battery setup, navigation,
-RTL/landing, arming, system. Some can't change while armed (`PF_LOCK_ARMED`) or need a reboot (`PF_REBOOT`).
+(`PARAM SET name value`), the web GCS or MAVROS. There are 59: PID gains, AHRS trims, accelerometer
+calibration, battery setup, navigation, RTL/landing, arming, transmitter switches, GPS, system. Some can't change while armed (`PF_LOCK_ARMED`) or need a reboot (`PF_REBOOT`).
 Notable ones: `MAV_GCS_COMPAT` (report as ArduPilot so QGC names the modes), `RTL_AUTOLAND`,
 `BATT_*`, `RC_FS_VERIFIED`.
 
@@ -218,8 +223,11 @@ One serial port carries both:
   parameters, mission upload/download, arm, mode changes, RTL, calibration commands and a shell. Log
   lines go out as STATUSTEXT messages.
 - **Identity:** fixed-wing, ArduPlane mode numbers, reported as ArduPilot (`MAV_GCS_COMPAT 1`) so QGC
-  shows mode names. QGC lists *all* ArduPlane modes. Only MANUAL, STABILIZE, FBWA, AUTO, RTL and
-  LOITER work; any other is refused, and the plane stays in its mode.
+  shows mode names. It also sends AVAILABLE_MODES / CURRENT_MODE, listing the six modes it supports
+  (MANUAL, STABILIZE, FBWA, AUTO, RTL, LOITER). Any other mode number is refused, and the plane stays in its mode.
+- **Missions** are saved to flash (only while disarmed) and restored at boot.
+- **GPS:** with `GPS_TYPE 1` the FC finds the module's baud rate, switches it to 115200, and sets
+  `GPS_RATE_HZ` (default 5 Hz) and the airborne model over UBX (M8 and M9/M10). Plain NMEA modules still work.
 
 ---
 
@@ -313,9 +321,11 @@ when alt > 30 : cli AUTO
 assert eventually 20 160 wp >= 3    # must reach waypoint 3 between t=20 and t=160 s
 assert no_crash
 ```
-The 13 scenarios cover FBWA flight, an AUTO mission, RC loss → RTL, RC loss without GPS, GPS loss, a HOLD
+The 18 scenarios cover FBWA flight, an AUTO mission, RC loss → RTL, RC loss without GPS, GPS loss, a HOLD
 receiver, arming safety, IMU failure, IMU frozen, loiter in strong wind, mode-switch logic, severe
-turbulence, and battery depletion → land. Each run writes `out/<scenario>/` with `report.html` (interactive
+turbulence, battery depletion → land, u-blox GPS configuration (and a GPS power cycle), a plain NMEA GPS,
+RTL/LOITER from transmitter switches, six-position accelerometer calibration, and flying with a GCS
+joystick (then losing it → RTL). Each run writes `out/<scenario>/` with `report.html` (interactive
 plots), `log.csv` (about 55 columns, truth next to the firmware's estimates), `console.log`, `events.log`
 and `summary.json`.
 
@@ -323,9 +333,10 @@ and `summary.json`.
 
 | Suite | Result |
 |---|---|
-| Host unit tests (`firmware/test_host`) | 228 checks, 0 failures |
-| In-house sim | 12 PASS, 1 XFAIL (12, severe turbulence: seed dependent) |
-| JSBSim trainer | same as in-house |
+| Host unit tests (`firmware/test_host`) | 338 checks, 0 failures |
+| In-house sim | 17 PASS, 1 XFAIL (12, severe turbulence: seed dependent) |
+| Web GCS (`gcs/`, `npm test` / `npm run test:sim`) | 54 unit checks; 20 end-to-end checks against the sim, direct and via the UDP bridge |
+| JSBSim trainer | same as in-house (last run 2026-12-07, scenarios 01–13) |
 | JSBSim Rascal | 4 PASS, 1 XFAIL (12), 8 FAIL. Five are altitude thresholds tuned for the slower trainer (01, 02, 03, 05, 09). Three crash: 08 and 11 (IMU dies, plane drops to MANUAL with nobody flying), 13 (battery-critical landing at 23 m/s). |
 | ESP32 build (`pio run`) | OK |
 
@@ -352,9 +363,12 @@ QGC listens on 14550 and connects by itself. Until QGC talks, the sim injects a 
 so the firmware switches to MAVLink (otherwise each side would wait for the other).
 QGC is at `~/Applications/QGroundControl-x86_64.AppImage` (v5.1.5).
 
-### 7.3 Old web GCS (`gcs/`)
-A Vite/PWA app using the *old custom* telemetry protocol over WebSocket (`openwing_sim --ws 8080`).
-Moving it to MAVLink is planned in `docs/gcs-mavlink-plan.md`. QGC is the main tool for now.
+### 7.3 Web GCS (`gcs/`)
+A React/Vite app that speaks MAVLink v2, like QGC. Pages: Flight (arm/disarm, modes, RTL, with the FC's
+ACK), Map & Mission, Parameters (ranges and notes from `params.h`), Calibration (gyro, 6-position accel,
+level), Messages & Console (the FC's CLI over SERIAL_CONTROL). Connects to the sim (`openwing_sim --ws 8080`),
+to the aircraft over USB (Web Serial, Chrome/Edge), or over UDP through `node gcs/bridge/bridge.mjs`.
+`cd gcs && npm run dev`, details in `gcs/README.md`.
 
 ---
 
@@ -363,7 +377,8 @@ Moving it to MAVLink is planned in `docs/gcs-mavlink-plan.md`. QGC is the main t
 ```bash
 # tests
 firmware/test_host/run_tests.sh                     # unit tests, seconds
-cd sim && make && ./run_all.sh                      # all 13 scenarios, in-house physics
+cd sim && make && ./run_all.sh                      # all 18 scenarios, in-house physics
+cd gcs && npm test && npm run test:sim              # web GCS (needs the sim built)
 FDM=jsbsim ./run_all.sh                             # same on JSBSim trainer
 FDM=jsbsim AIRCRAFT=rascal110 ./run_all.sh          # Rascal
 
@@ -401,12 +416,10 @@ pio run -t upload                                   # flash
 | Not flown on hardware | Everything is simulation-verified only | Bench tests → HIL → ground tests → flights (section 10) |
 | First turn in wind before the wind estimate is trusted | AHRS uses ground speed; roll error up to about 14° in that turn | Accept, or use a pitot tube |
 | Corner overshoot 20–40 m in wind remains | L1 period 17 s and 30° bank limit are conservative | Retune `NAVL1_PERIOD` / `ROLL_LIMIT_DEG` on the real airframe (period 12 s helped in sim) |
-| No joystick / `MANUAL_CONTROL` | QGC's virtual joystick doesn't fly the plane; interactive flying means typing | Gamepad in the sim, or `MANUAL_CONTROL` in the firmware |
-| QGC lists all ArduPlane modes; may warn about the version | Cosmetic; unsupported modes are refused | Optional: AVAILABLE_MODES |
+| GCS joystick only without a receiver | `MANUAL_CONTROL` is used only when `RC_GCS_JOY 1` and the RC link is lost | By design: the transmitter always wins |
+| Web GCS not tried against hardware or in a real browser session yet | Tested with Node against the sim (same code paths) | Bench check: Web Serial at 115200 |
 | Rascal scenario thresholds | Tuned for the trainer | Per-aircraft thresholds or scenario variants |
 | Compass off, yaw not north-referenced | Fine for flying (nothing needs true heading yet) | Compass calibration (plan in RESUME_CONTEXT section 11) |
-| `tecs.cpp` unused | Dead code | Use it or remove it |
-| Web GCS on the old protocol | Not compatible with the MAVLink firmware | `docs/gcs-mavlink-plan.md` |
 
 ---
 

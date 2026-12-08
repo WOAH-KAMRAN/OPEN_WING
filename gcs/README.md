@@ -28,7 +28,7 @@ CLI to MAVLink when it hears one. Text that arrives before that (boot log, CLI) 
 ## Pages
 
 - **Flight**: attitude, position, speeds, battery, RC inputs, servo outputs. Arm, disarm, force
-  disarm (asks first), Return home, and a button for every mode the FC lists in AVAILABLE_MODES.
+  disarm (asks first), Return home, Land at home (asks first), and a button for every mode the FC lists in AVAILABLE_MODES.
   Each button shows the FC's COMMAND_ACK result. The transmitter's mode switch still has the last word.
 - **Map & Mission**: aircraft track, home, and the loaded mission. Click to add waypoints, drag
   to move them, and set the altitude per waypoint (above home). Upload, download, clear. *Go*

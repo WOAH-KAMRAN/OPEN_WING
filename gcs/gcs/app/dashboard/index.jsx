@@ -49,6 +49,8 @@ const Dashboard = ({ vehicle, state }) => {
                 : <button className="btn btn-success" onClick={arm} disabled={!link.connected}>Arm</button>}
               <button className="btn btn-ghost" onClick={forceDisarm} disabled={!link.connected || !mode.armed}>Force disarm</button>
               <button className="btn btn-primary" onClick={() => run('RTL', vehicle.rtl())} disabled={!link.connected}>Return home</button>
+              <button className="btn btn-ghost" onClick={() => { if (window.confirm('Fly home and land there?')) run('Land', vehicle.land()); }}
+                      disabled={!link.connected || !mode.armed} title="RTL, then land at home">Land at home</button>
             </div>
             <div className="btn-row">
               {state.modes.map((m) => (

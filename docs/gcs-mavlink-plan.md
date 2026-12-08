@@ -1,4 +1,10 @@
-# GCS plan: move the React GCS to MAVLink (plan only, not implemented)
+# GCS plan: move the React GCS to MAVLink
+
+> **Status (2026-12-09): implemented**, items 1–10. Item 11 was done differently: Node tests against a scripted FC
+> and against the real firmware in the simulator, instead of tlog replay and Playwright. Two choices differ from the
+> plan below: the MAVLink code is generated from the firmware's own C headers (`gcs/tools/gen_mavlink.py`) instead
+> of an npm library, and Land (MAV_CMD_NAV_LAND) means "return home and land there", as the firmware implements it.
+> See `gcs/README.md`.
 
 The firmware now speaks MAVLink v2 only. The GCS in `gcs/` still parses the old 64-byte packet,
 sends a binary command format the firmware never understood, and expects a WebSocket the firmware

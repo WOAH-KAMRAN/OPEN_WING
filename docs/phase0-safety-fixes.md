@@ -53,8 +53,11 @@ range test, motor run-up while logging vibration, GPS lock and home, battery thr
 ## Open items (next phases)
 
 - Phase 1: topics bus instead of the snapshot, HAL interfaces, onboard log.
-- GPS: configure the module to 5 Hz over UBX (finding 10). RTL/AUTO/LOITER on a transmitter
-  switch (finding 9). Waypoints are RAM only.
+- ~~GPS: configure the module to 5 Hz over UBX (finding 10)~~ done (3dc348e). ~~RTL/AUTO/LOITER on a
+  transmitter switch (finding 9)~~ done (f404977). ~~Waypoints are RAM only~~ saved to flash (7a92a02).
 - Verify QGroundControl's MAVLink Console with a Generic vehicle on real hardware.
-- Accelerometer 6-point calibration; compass calibration if `AHRS_USE_MAG` is ever used.
-- The sim's GCS WebSocket bridge still decodes the old packet: switch it to MAVLink with the GCS.
+- ~~Accelerometer 6-point calibration~~ done (f329c84); compass calibration if `AHRS_USE_MAG` is ever used.
+- ~~The sim's GCS WebSocket bridge still decodes the old packet~~ carries MAVLink both ways; the web GCS
+  speaks MAVLink (`gcs/README.md`).
+- Bench: check the web GCS over Web Serial, and that the u-blox module on the aircraft ACKs the configuration
+  (`GPS` command shows "u-blox configured").
