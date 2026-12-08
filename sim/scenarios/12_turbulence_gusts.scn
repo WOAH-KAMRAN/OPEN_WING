@@ -3,7 +3,6 @@ known_issue Marginal: in severe turbulence the hand-launch climb-out is sometime
 description Pilot flies a heading/altitude in FBWA through severe Dryden turbulence, a strong 1-cosine side gust, a vertical gust and a thermal. Checks the attitude loops and AHRS stay sane (no upset) under rough air.
 duration 120
 seed 12
-set gps_rate 5
 set wind 6 240
 set turbulence severe
 

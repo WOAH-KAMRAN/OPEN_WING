@@ -201,6 +201,11 @@ void cli_execute(const char *line_in, CliOut fn, void *ctx) {
         o.printf("GPS: valid=%d q=%d sats=%d lat=%.7f lon=%.7f alt=%.1fm spd=%.1fm/s crs=%.1f",
                  v.gps.fix_valid, v.gps.fix_quality, v.gps.satellites, v.gps.latitude, v.gps.longitude,
                  v.gps.altitude, v.gps.ground_speed, v.gps.course);
+        static const char *kLink[] = {"detect", "config", "verify", "running"};
+        o.printf("GPS link: %s %lu baud, %.1f Hz, u-blox config %s (GPS_TYPE %d, GPS_RATE_HZ %d)",
+                 v.gps_link_state < 4 ? kLink[v.gps_link_state] : "?", (unsigned long)v.gps_baud,
+                 v.gps_rate_hz, v.gps_cfg_ok ? "acknowledged" : "not acknowledged",
+                 params::getInt(P_GPS_TYPE), params::getInt(P_GPS_RATE_HZ));
         o.printf("Home: set=%d %.7f %.7f", v.home.set, v.home.latitude, v.home.longitude);
         return;
     }

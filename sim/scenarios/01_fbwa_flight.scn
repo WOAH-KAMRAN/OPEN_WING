@@ -2,7 +2,6 @@ name FBWA hand launch, climb, turns
 description Boot on the ground, arm with the rudder gesture, hand launch in FBWA, climb to ~50 m, fly left and right turns. Checks the stabilised attitude loops and that the estimate tracks the truth.
 duration 90
 seed 1
-set gps_rate 5
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
 at 5    rc_link off ; mark pre-flight check: transmitter off once

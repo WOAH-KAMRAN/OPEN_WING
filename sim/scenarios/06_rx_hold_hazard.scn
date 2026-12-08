@@ -2,7 +2,6 @@ name Receiver failsafe set to HOLD -> arming refused
 description A receiver left at "hold last position" keeps sending normal IBUS frames when the link drops, so the FC could never detect a link loss in flight (fly-away). The pre-flight check (transmitter switched off once while disarmed) cannot see the loss either, so arming must be refused until the receiver failsafe is fixed. Residual risk: a receiver re-configured to HOLD after a successful check (RC_FS_VERIFIED stays 1) is still undetectable.
 duration 30
 seed 6
-set gps_rate 5
 set rx_failsafe hold
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500

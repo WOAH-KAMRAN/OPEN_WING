@@ -2,7 +2,6 @@ name Battery runs low during LOITER -> RTL, critical -> land at home
 description Launch with an almost empty 2200 mAh 3S pack (1850 mAh used) and LOITER away from home. Below BATT_LOW_CELL (3.5 V/cell, 10 s) the FC must return home; below BATT_CRT_CELL (3.3 V/cell, 5 s) it must spiral down over home, glide in with the motor off and disarm after touchdown.
 duration 480
 seed 13
-set gps_rate 5
 set battery_used 1850
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500

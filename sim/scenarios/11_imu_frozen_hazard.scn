@@ -2,7 +2,6 @@ name IMU output freezes in flight -> MANUAL
 description Like scenario 08, but the MPU6050 still answers on I2C with frozen data (e.g. it reset into sleep after a brown-out). Unchanged samples for IMU_STALE_MS (100 ms) must count as an IMU failure.
 duration 70
 seed 11
-set gps_rate 5
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
 at 5    rc_link off ; mark pre-flight check: transmitter off once

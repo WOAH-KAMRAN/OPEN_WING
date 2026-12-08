@@ -2,7 +2,6 @@ name AUTO square mission in wind, then RTL
 description Upload a 4-waypoint square (300 m, 60 m above home) over the CLI, hand launch in FBWA, switch to AUTO from the CLI at 30 m. 5 m/s westerly wind and light turbulence. When the mission completes the firmware must switch to RTL and circle home.
 duration 260
 seed 2
-set gps_rate 5
 set wind 5 270
 set turbulence light
 

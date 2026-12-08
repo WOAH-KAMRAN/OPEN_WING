@@ -2,7 +2,6 @@ name LOITER in strong wind and moderate turbulence
 description Engage LOITER at 50 m in an 8 m/s wind with moderate turbulence. A 60 m circle needs more than the 30 deg bank limit on the downwind side, so the circle stretches and gusts push it out to ~170 m before it recaptures (slowly: the L1 capture law limits bank while outside). The check is that it stays bounded and altitude is held.
 duration 200
 seed 9
-set gps_rate 5
 set wind 8 300
 set turbulence moderate
 

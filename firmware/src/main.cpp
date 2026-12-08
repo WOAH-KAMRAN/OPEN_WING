@@ -110,6 +110,11 @@ std::atomic<bool> g_rc_lost{true};        // raw link state
 std::atomic<bool> g_rc_failsafe{false};   // link lost > RC_FAILSAFE_TIMEOUT_MS
 std::atomic<bool> g_gps_valid{false};
 std::atomic<bool> g_gps_failsafe{false};
+// GPS serial link (written by the medium task, read by the snapshot)
+std::atomic<uint32_t> g_gps_baud{0};
+std::atomic<uint16_t> g_gps_rate_x10{0};
+std::atomic<uint8_t> g_gps_link{0};
+std::atomic<bool> g_gps_cfg_ok{false};
 std::atomic<bool> g_home_set{false};
 std::atomic<float> g_home_alt_msl{0.0f};
 // AHRS acceleration compensation. Speed, m/s: estimated airspeed (WindEstimator) once
@@ -759,6 +764,22 @@ void mediumFrequencyTask(void *parameter) {
 
         // ---- GPS --------------------------------------------------------------
         gps.update();
+        {
+            static GpsLinkState last_link = GpsLinkState::DETECT;
+            GpsLinkState link = gps.linkState();
+            if (link != last_link && link == GpsLinkState::RUNNING) {
+                LOG_INFO("GPS: %lu baud%s", (unsigned long)gps.baud(),
+                         gps.configAcked() ? ", u-blox configured" :
+                         (params::getInt(P_GPS_TYPE) == GPS_TYPE_UBLOX ? ", no UBX ACK (module rate unchanged)" : ""));
+            } else if (link != last_link && last_link == GpsLinkState::RUNNING) {
+                LOG_WARN("GPS: no data, searching baud rates");
+            }
+            last_link = link;
+            g_gps_link = (uint8_t)link;
+            g_gps_baud = gps.baud();
+            g_gps_rate_x10 = (uint16_t)(gps.measuredRateHz() * 10.0f + 0.5f);
+            g_gps_cfg_ok = gps.configAcked();
+        }
         if (gps.hasNewData()) {
             GPSData g = gps.getData();
             bool valid = g.fix_valid && g.satellites >= 4;
@@ -992,6 +1013,10 @@ void snapshot(VehicleSnapshot &v) {
     v.home_alt_msl = g_home_alt_msl;
     v.gps_valid = g_gps_valid;
     v.gps_failsafe = g_gps_failsafe;
+    v.gps_link_state = g_gps_link;
+    v.gps_baud = g_gps_baud;
+    v.gps_rate_hz = g_gps_rate_x10 * 0.1f;
+    v.gps_cfg_ok = g_gps_cfg_ok;
     v.target_alt = g_target_alt;
     v.rc_lost = g_rc_lost;
     v.rc_failsafe = g_rc_failsafe;
@@ -1142,8 +1167,8 @@ void setup() {
         LOG_WARN("WARNING: BMP280 init failed - nav modes unavailable");
     }
 
-    if (gps.begin()) {
-        LOG_INFO("GPS initialized");
+    if (gps.begin((uint8_t)params::getInt(P_GPS_TYPE), (uint8_t)params::getInt(P_GPS_RATE_HZ))) {
+        LOG_INFO("GPS port open (baud detection%s)", params::getInt(P_GPS_TYPE) == GPS_TYPE_UBLOX ? ", u-blox config" : "");
     } else {
         LOG_WARN("WARNING: GPS init failed");
     }

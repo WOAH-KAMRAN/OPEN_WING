@@ -51,6 +51,9 @@
     X(LAND_SINK,       1.5f,    0.5f,    4.0f,   0) /* m/s spiral descent */                \
     X(LAND_FLARE_ALT,  4.0f,    1.0f,    15.0f,  0) /* m: motor off, wings level */         \
     X(LAND_FLARE_PTCH, 0.05f,  -0.1f,    0.2f,   0) /* rad pitch while gliding in */        \
+    /* GPS */                                                                               \
+    X(GPS_TYPE,        1.0f,    0.0f,    1.0f,   PF_REBOOT) /* 0 NMEA as-is, 1 u-blox: configure */ \
+    X(GPS_RATE_HZ,     5.0f,    1.0f,    10.0f,  PF_REBOOT) /* u-blox navigation rate */    \
     /* Arming */                                                                            \
     X(ARMING_CHECK,    1.0f,    0.0f,    1.0f,   PF_LOCK_ARMED) /* 0 = skip optional checks */ \
     X(RC_FS_VERIFIED,  0.0f,    0.0f,    1.0f,   PF_LOCK_ARMED) /* set when RX failsafe seen */ \

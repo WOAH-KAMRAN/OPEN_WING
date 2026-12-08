@@ -47,6 +47,13 @@ bool Simulation::applySetting(const std::string &s, std::string &err) {
     else if (k == "mag_declination") env.mag_declination_deg = num(1);
     else if (k == "gps_rate") gps.rate_hz = std::max(0.1, num(1));
     else if (k == "gps_baud") gps.baud = (int)num(1);
+    else if (k == "gps_model") {
+        if (!need(1)) return false;
+        if (w[1] == "m8") gps.model = GPSDevice::UBLOX_M8;
+        else if (w[1] == "m10") gps.model = GPSDevice::UBLOX_M10;
+        else if (w[1] == "nmea") gps.model = GPSDevice::NMEA_ONLY;
+        else { err = "gps_model m8|m10|nmea"; return false; }
+    }
     else if (k == "gps_fix_time") gps.fix_time_s = num(1);
     else if (k == "gps_sats") gps.sats = (int)num(1);
     else if (k == "gps_latency") gps.latency_s = num(1);
@@ -133,6 +140,7 @@ void Simulation::attachHardware() {
     simhal::i2c_attach(BMP280_I2C_ADDR, &baro);
     simhal::i2c_attach(0x0D, &mag);
     gps.pin = PIN_GPS_RX;      // module TX -> FC RX
+    simhal::uart_attach_listener(PIN_GPS_TX, &gps);  // FC TX -> module RX (UBX config)
     rx.pin = PIN_IBUS_RX;      // receiver IBUS out -> FC RX
     // Battery sense: 11:1 divider (BATT_V_MULT default) and a 36.6 A/V current sensor.
     simhal::adc_set_source(PIN_BATT_VOLTAGE, [this] { return ac.bat_voltage / 11.0; });
@@ -232,6 +240,7 @@ bool Simulation::doAction(const std::string &action, std::string &err) {
         gps.mode = m == "nofix" || m == "off" ? GPSDevice::NO_FIX : m == "silent" ? GPSDevice::SILENT : GPSDevice::NORMAL;
         addEvent("fault", "GPS " + m);
     }
+    else if (k == "gps_power_cycle") { gps.powerCycle(); addEvent("fault", "GPS module power cycled (back to 9600 baud, 1 Hz)"); }
     else if (k == "gps_glitch") { gps.glitch(num(1), num(2)); addEvent("fault", "GPS glitch " + rest); }
     else if (k == "imu" || k == "baro" || k == "mag") {
         simhal::I2CDevice *dev = k == "imu" ? (simhal::I2CDevice *)&imu : k == "baro" ? (simhal::I2CDevice *)&baro : (simhal::I2CDevice *)&mag;
@@ -386,6 +395,9 @@ double Simulation::var(const std::string &n, bool &ok) {
     if (n == "mission_complete") return auto_mode.isMissionComplete();
     if (n == "telemetry_packets") return (double)radio.packets_ok;
     if (n == "gps_bytes") return (double)gps.bytes_delivered;
+    if (n == "gps_module_rate") return gps.rate_hz;
+    if (n == "gps_module_baud") return (double)gps.baud;
+    if (n == "gps_dyn_model") return (double)gps.dyn_model;
     if (n == "dist_fw_home") {
         HomePosition h = navigation.getHome();
         if (!h.set) return 1e9;

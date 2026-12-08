@@ -1,0 +1,21 @@
+name Non-u-blox GPS (NMEA only) still works at its own rate
+description The module ignores UBX configuration (e.g. an AT6558 or MTK at 9600 baud, 1 Hz). The FC must stop trying after two attempts, run at the module's baud, set home and fly; navigation uses the 1 Hz fixes.
+duration 60
+seed 15
+set gps_model nmea
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
+at 16   arm_gesture
+at 20   throttle 1700 over 1
+at 21.5 launch 11 8
+at 22   pitch 1650
+when alt > 30 : pitch 1500
+
+assert log "GPS: 9600 baud, no UBX ACK" 0 15
+assert log "Home set" 0 15
+assert log "ARMED" 16 20
+assert at 15 gps_module_rate == 1
+assert nolog "GPS FAILSAFE"
+assert no_crash

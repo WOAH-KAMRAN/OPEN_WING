@@ -2,7 +2,6 @@ name IMU stops responding in flight -> MANUAL
 description The MPU6050 stops acknowledging on I2C mid-flight. Within 100 ms the FC must mark the IMU unhealthy and drop to MANUAL so the pilot has direct control (stabilised modes would fly on a dead attitude estimate).
 duration 75
 seed 8
-set gps_rate 5
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
 at 5    rc_link off ; mark pre-flight check: transmitter off once

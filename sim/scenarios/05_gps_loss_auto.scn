@@ -2,7 +2,6 @@ name GPS lost during AUTO -> FBWA, pilot keeps control
 description During an AUTO mission the GPS goes silent. After GPS_FAILSAFE_TIMEOUT_MS (5 s) the FC must leave AUTO for FBWA (RC is healthy, so the pilot's sticks fly the aircraft). When the GPS returns, the FC stays in FBWA until the pilot chooses otherwise.
 duration 120
 seed 5
-set gps_rate 5
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
 at 5    rc_link off ; mark pre-flight check: transmitter off once

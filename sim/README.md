@@ -163,6 +163,7 @@ or `true`/`false`. Checks are evaluated every 10 ms of simulated time.
 | `alpha`, `load`, `motor`, `bat_v`, `bat_mah` | angle of attack (deg), load factor (g), motor rpm (0–1), battery |
 | `crashed`, `on_ground`, `airborne` | 0/1 |
 | `telemetry_packets`, `gps_bytes` | valid telemetry packets decoded by the radio, NMEA bytes delivered to the FC |
+| `gps_module_rate`, `gps_module_baud`, `gps_dyn_model` | the GPS module's current settings (after the FC's UBX configuration) |
 
 ### Actions (`at`, `when`, or `!` in interactive mode)
 
@@ -180,6 +181,7 @@ or `true`/`false`. Checks are evaluated every 10 ms of simulated time.
 | `arm_gesture` / `disarm_gesture` | throttle low + full right / left rudder for 2.6 s |
 | `rc_link on\|off` | transmitter link (what the receiver then sends: `set rx_failsafe`) |
 | `gps on\|nofix\|silent`, `gps_glitch <n> <e>` | GPS outage (no fix / no data) or a position jump |
+| `gps_power_cycle` | GPS module restarts at its defaults (9600 baud, 1 Hz, all NMEA sentences) |
 | `imu\|baro\|mag fail\|freeze\|ok` | sensor stops ACKing on I2C / keeps ACKing with frozen data / recovers |
 | `wind <spd> <from_deg>`, `turbulence none\|light\|moderate\|severe` | change the weather |
 | `gust <spd> <from_deg> <dur> [vertical]` | 1-cosine gust |
@@ -201,7 +203,7 @@ the real sticks match.
 | `heading <deg>` | 0 | launch heading |
 | `wind <spd> <from>` / `wind_shear on` / `turbulence <level>` | calm | weather (shear: power law, `wind` given at 50 m) |
 | `qnh <hPa>`, `pressure_drift <Pa/min>`, `temperature_offset <C>` | ISA | atmosphere; drift shows up as baro altitude error |
-| `gps_rate <Hz>`, `gps_baud`, `gps_fix_time <s>`, `gps_sats`, `gps_latency <s>`, `gps_noise <h> [v]`, `gps_talker GN\|GP` | 1 Hz, 9600, 8 s, 10, 0.12 s, 1.2/2.5 m, GN | GPS module |
+| `gps_rate <Hz>`, `gps_baud`, `gps_fix_time <s>`, `gps_sats`, `gps_latency <s>`, `gps_noise <h> [v]`, `gps_talker GN\|GP`, `gps_model m8\|m10\|nmea` | 1 Hz, 9600, 8 s, 10, 0.12 s, 1.2/2.5 m, GN, m8 | GPS module (power-on state; the FC reconfigures a u-blox to 115200 / `GPS_RATE_HZ`) |
 | `rx_failsafe silent\|throttle\|hold [thr_us]` | throttle 900 | what the receiver sends after link loss |
 | `ibus_errors <p>` | 0 | probability that each IBUS byte has a bit flipped |
 | `imu_rotation <r> <p> <y>`, `mag_rotation …` | 0 0 0 | board mounted rotated relative to "X forward, components up" |

@@ -2,7 +2,6 @@ name RC link lost 450 m out -> RTL, then link restored
 description The pilot flies away from home in FBWA. At 450 m the transmitter link drops (receiver correctly configured to send throttle 900 us on signal loss). After 1.5 s the FC must declare RC failsafe, enter RTL, fly home and circle at or above 30 m. When the link comes back, the mode switch position takes over again.
 duration 210
 seed 3
-set gps_rate 5
 set wind 4 200
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500

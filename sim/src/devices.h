@@ -81,12 +81,21 @@ struct GeoOrigin {
     void toNE(double lat_in, double lon_in, double &n, double &e) const;
 };
 
-class GPSDevice {
+// u-blox-like GPS module. Power-on defaults like a real u-blox: 9600 baud, 1 Hz, NMEA
+// RMC GGA GSA GSV VTG GLL. Understands UBX configuration from the FC (model M8: CFG-PRT /
+// CFG-RATE / CFG-MSG / CFG-NAV5; model M10: CFG-VALSET only) and answers ACK/NAK, or none
+// of it (model NMEA).
+class GPSDevice : public simhal::UartListener {
 public:
     enum Mode { NORMAL, NO_FIX, SILENT };
+    enum Model { UBLOX_M8, UBLOX_M10, NMEA_ONLY };
     int pin = 32;               // MCU RX pin the module's TX is wired to
     int baud = 9600;
     double rate_hz = 1.0;
+    Model model = UBLOX_M8;
+    bool out_extra = true;      // GSA/GSV/VTG/GLL enabled (u-blox default)
+    int dyn_model = 0;          // 0 portable (default), 8 airborne <4g
+    uint64_t ubx_frames = 0, ubx_bad = 0, rx_baud_mismatch = 0;
     double fix_time_s = 8.0;    // time to first fix after power-up
     int sats = 10;
     double hdop = 0.9;
@@ -103,8 +112,15 @@ public:
     void glitch(double north_m, double east_m) { glitch_n_ = north_m; glitch_e_ = east_m; }
     void tick(double t, double dt, const Vec3 &pos, const Vec3 &vel, Rng &rng);
     std::string lastSentence() const { return last_sentence_; }
+    void uartRx(const uint8_t *data, size_t n, int baud) override;   // FC -> module
+    // Power cycle: back to the defaults (no battery-backed RAM).
+    void powerCycle();
 
 private:
+    void handleUbx(uint8_t cls, uint8_t id, const uint8_t *p, uint16_t len);
+    void sendUbxAck(bool ack, uint8_t cls, uint8_t id);
+    std::vector<uint8_t> rxbuf_;
+    int pending_baud_ = 0;      // applied once the ACK has been sent
     struct Sample { double t; Vec3 pos, vel; };
     std::deque<Sample> history_;
     std::deque<uint8_t> txq_;

@@ -101,7 +101,6 @@ int main(int argc, char **argv) {
     } else {
         sim.scn.name = "interactive";
         sim.scn.duration = 3600;
-        sim.scn.parseLine("set gps_rate 5", 0, err);
     }
     for (auto &x : extra_settings) {
         if (!sim.scn.parseLine("set " + x, 0, err)) { fprintf(stderr, "--set %s: %s\n", x.c_str(), err.c_str()); return 2; }

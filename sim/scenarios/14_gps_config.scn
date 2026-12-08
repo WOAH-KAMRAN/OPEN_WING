@@ -1,0 +1,24 @@
+name GPS module configured to 5 Hz, reconfigured after a power cycle
+description The u-blox module starts at its defaults (9600 baud, 1 Hz, six NMEA sentences). The FC must find it, switch it to 115200 baud, 5 Hz, airborne dynamic model and RMC+GGA only, before the first fix. In flight the module loses power and comes back at 9600 / 1 Hz: the FC must find it again within a few seconds and restore 5 Hz without a GPS failsafe.
+duration 100
+seed 14
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 5    rc_link off ; mark pre-flight check: transmitter off once
+at 6    rc_link on
+at 12   arm_gesture
+at 16   throttle 1700 over 1
+at 17.5 launch 11 8
+at 18   pitch 1650
+when alt > 30 : pitch 1500
+at 50   gps_power_cycle
+
+assert log "GPS: 115200 baud, u-blox configured" 0 8
+assert at 8 gps_module_rate == 5
+assert at 8 gps_module_baud == 115200
+assert at 8 gps_dyn_model == 8
+assert log "GPS: no data, searching baud rates" 50 55
+assert log "GPS: 115200 baud, u-blox configured" 51 60
+assert at 60 gps_module_rate == 5
+assert nolog "GPS FAILSAFE"
+assert no_crash

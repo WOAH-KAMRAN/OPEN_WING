@@ -250,6 +250,19 @@ esp_err_t uart_flush_input(uart_port_t p) {
     return ESP_OK;
 }
 
+esp_err_t uart_set_baudrate(uart_port_t p, uint32_t baud) {
+    if (!valid(p) || baud == 0) return ESP_ERR_INVALID_ARG;
+    g_ports[p].baud = (int)baud;
+    return ESP_OK;
+}
+esp_err_t uart_get_baudrate(uart_port_t p, uint32_t *baud) {
+    if (!valid(p) || !baud) return ESP_ERR_INVALID_ARG;
+    *baud = (uint32_t)g_ports[p].baud;
+    return ESP_OK;
+}
+// Writes reach the listener at once (no line-time model on the MCU side).
+esp_err_t uart_wait_tx_done(uart_port_t p, TickType_t) { return valid(p) ? ESP_OK : ESP_ERR_INVALID_ARG; }
+
 size_t simhal::uart_inject(int pin, const uint8_t *data, size_t n, int baud) {
     for (Port &port : g_ports) {
         if (!port.installed || port.rx_pin != pin) continue;

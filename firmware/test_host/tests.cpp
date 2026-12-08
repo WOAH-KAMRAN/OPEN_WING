@@ -295,6 +295,138 @@ static void test_gps_parser() {
     CHECK(!gps.getData().fix_valid, "quality 6 (dead-reckoning estimate) must not count as a fix");
 }
 
+// Fake GPS module on the other end of the UART: talks NMEA at its own baud and rate,
+// optionally understands UBX (CFG-PRT / CFG-VALSET baud, CFG-RATE) and ACKs.
+struct FakeGpsModule {
+    uint32_t baud = 9600;
+    int rate_hz = 1;
+    bool ublox = true;
+    bool m10 = false;          // only VALSET (NAKs legacy CFG)
+    uint32_t next_ms = 0;
+    std::vector<uint8_t> out;  // bytes to the FC
+    size_t parsed = 0;
+    int ubx_frames = 0;
+
+    void sendAck(bool ack, uint8_t cls, uint8_t id) {
+        uint8_t p[2] = {cls, id}, f[16];
+        size_t n = GPS::buildUbx(0x05, ack ? 0x01 : 0x00, p, 2, f, sizeof f);
+        out.insert(out.end(), f, f + n);
+    }
+    void handleFrame(uint8_t cls, uint8_t id, const uint8_t *pl, uint16_t len) {
+        ubx_frames++;
+        if (!ublox || cls != 0x06) return;
+        auto u32 = [](const uint8_t *q) { return (uint32_t)q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24; };
+        if (id == 0x8A) {  // VALSET
+            for (uint16_t i = 4; i + 4 < len;) {
+                uint32_t key = u32(pl + i);
+                int size = (key >> 28) & 7;  // 1: bit, 2: 1 byte, 3: 2 bytes, 4: 4 bytes
+                int nb = size == 4 ? 4 : size == 3 ? 2 : 1;
+                uint32_t v = nb == 4 ? u32(pl + i + 4) : nb == 2 ? (pl[i + 4] | pl[i + 5] << 8) : pl[i + 4];
+                if (m10 && key == 0x40520001) baud = v;
+                if (m10 && key == 0x30210001) rate_hz = 1000 / v;
+                i += 4 + nb;
+            }
+            sendAck(m10, cls, id);
+            return;
+        }
+        if (m10) { sendAck(false, cls, id); return; }
+        if (id == 0x00 && len == 20) { sendAck(true, cls, id); baud = u32(pl + 8); }
+        else if (id == 0x08 && len == 6) { rate_hz = 1000 / (pl[0] | pl[1] << 8); sendAck(true, cls, id); }
+        else sendAck(true, cls, id);
+    }
+    // Consume what the FC wrote (only if the FC's baud matches ours).
+    void rx(uint32_t fc_baud) {
+        std::vector<uint8_t> &tx = uart_stub_tx();
+        if (fc_baud != baud) { tx.clear(); return; }
+        size_t i = 0;
+        while (i + 8 <= tx.size()) {
+            if (tx[i] != 0xB5 || tx[i + 1] != 0x62) { i++; continue; }
+            uint16_t len = tx[i + 4] | tx[i + 5] << 8;
+            if (i + 8 + len > tx.size()) break;
+            handleFrame(tx[i + 2], tx[i + 3], &tx[i + 6], len);
+            i += 8 + len;
+        }
+        tx.clear();
+    }
+    void tick(uint32_t now) {
+        if (now < next_ms) return;
+        next_ms = now + 1000 / rate_hz;
+        char s[128];
+        nmea(s, "GNRMC,123520.00,A,4807.0400,N,01131.0100,E,10.0,084.4,230394,,,A");
+        out.insert(out.end(), s, s + strlen(s)); out.push_back('\r'); out.push_back('\n');
+        nmea(s, "GNGGA,123519.00,4807.0381,N,01131.0000,E,1,08,0.9,545.4,M,46.9,M,,");
+        out.insert(out.end(), s, s + strlen(s)); out.push_back('\r'); out.push_back('\n');
+    }
+};
+
+// Runs FC driver + module for `ms` in 10 ms steps.
+static void run_gps(GPS &gps, FakeGpsModule &m, uint32_t ms) {
+    for (uint32_t t = 0; t < ms; t += 10) {
+        g_sim_time_ms += 10;
+        m.rx(gps.baud());
+        m.tick(g_sim_time_ms);
+        if (!m.out.empty()) {
+            if (gps.baud() == m.baud) gps.processBytes(m.out.data(), m.out.size(), g_sim_time_ms);
+            m.out.clear();
+        }
+        gps.update();
+    }
+}
+
+static void test_gps_link() {
+    printf("GPS baud detection and u-blox config\n");
+    {   // u-blox M8 at its 9600 / 1 Hz default -> 115200, 5 Hz
+        uart_stub_tx().clear();
+        GPS gps;
+        gps.begin(GPS_TYPE_UBLOX, 5);
+        FakeGpsModule m;
+        run_gps(gps, m, 8000);
+        CHECK(gps.linkState() == GpsLinkState::RUNNING, "M8: state %s", gps.linkStateName());
+        CHECK(gps.baud() == 115200 && m.baud == 115200, "M8: baud fc %u module %u", (unsigned)gps.baud(), (unsigned)m.baud);
+        CHECK(m.rate_hz == 5 && gps.configAcked(), "M8: module rate %d acked %d", m.rate_hz, gps.configAcked());
+        CHECK(fabsf(gps.measuredRateHz() - 5.0f) < 0.6f, "M8: measured %.2f Hz", gps.measuredRateHz());
+        CHECK(gps.hasFix(), "M8: no fix after config");
+
+        // Module loses power and comes back at its defaults: FC must find it and configure again.
+        m.baud = 9600; m.rate_hz = 1;
+        run_gps(gps, m, 15000);
+        CHECK(gps.linkState() == GpsLinkState::RUNNING && gps.baud() == 115200 && m.rate_hz == 5,
+              "M8 after reset: state %s baud %u rate %d", gps.linkStateName(), (unsigned)gps.baud(), m.rate_hz);
+    }
+    {   // M10: only VALSET
+        uart_stub_tx().clear();
+        GPS gps;
+        gps.begin(GPS_TYPE_UBLOX, 10);
+        FakeGpsModule m;
+        m.m10 = true;
+        run_gps(gps, m, 8000);
+        CHECK(gps.linkState() == GpsLinkState::RUNNING && gps.baud() == 115200 && m.rate_hz == 10 && gps.configAcked(),
+              "M10: state %s baud %u rate %d", gps.linkStateName(), (unsigned)gps.baud(), m.rate_hz);
+    }
+    {   // NMEA-only module at 38400: found, config attempts give up, runs at 38400.
+        uart_stub_tx().clear();
+        GPS gps;
+        gps.begin(GPS_TYPE_UBLOX, 5);
+        FakeGpsModule m;
+        m.ublox = false;
+        m.baud = 38400;
+        run_gps(gps, m, 40000);
+        CHECK(gps.linkState() == GpsLinkState::RUNNING && gps.baud() == 38400 && !gps.configAcked(),
+              "NMEA@38400: state %s baud %u", gps.linkStateName(), (unsigned)gps.baud());
+        CHECK(gps.hasFix(), "NMEA@38400: no fix");
+    }
+    {   // GPS_TYPE 0: detect only, never write to the module.
+        uart_stub_tx().clear();
+        GPS gps;
+        gps.begin(GPS_TYPE_NMEA, 5);
+        FakeGpsModule m;
+        m.baud = 57600;
+        run_gps(gps, m, 10000);
+        CHECK(gps.linkState() == GpsLinkState::RUNNING && gps.baud() == 57600 && m.ubx_frames == 0,
+              "type 0: state %s baud %u frames %d", gps.linkStateName(), (unsigned)gps.baud(), m.ubx_frames);
+    }
+}
+
 static void make_ibus(uint8_t *f, const uint16_t ch[14]) {
     f[0] = 0x20;
     f[1] = 0x40;
@@ -535,6 +667,7 @@ int main() {
     test_rtl();
     test_auto_mission();
     test_gps_parser();
+    test_gps_link();
     test_ibus();
     test_altitude_controller();
     test_pwm_math();

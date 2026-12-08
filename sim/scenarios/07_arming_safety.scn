@@ -2,7 +2,6 @@ name Arming and ground safety checks
 description Arming must be refused with the throttle up or without an RC link; the motor must never spin while disarmed; flash writes and AUTO without waypoints are refused; rudder disarm works on the ground.
 duration 50
 seed 7
-set gps_rate 5
 
 at 0    switch manual ; sticks 1500 1500 1600 1500
 at 6    cli ARM

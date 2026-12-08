@@ -2,7 +2,6 @@ name Mode switch is edge-triggered; CLI modes stick
 description A CLI mode (RTL) must not be overridden by the unchanged switch position every 20 ms; moving the switch must take control back. STABILIZE and FBWA come from the 3-position switch.
 duration 110
 seed 10
-set gps_rate 5
 
 at 0    switch fbwa ; sticks 1500 1500 1000 1500
 at 5    rc_link off ; mark pre-flight check: transmitter off once

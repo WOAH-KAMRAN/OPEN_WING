@@ -267,6 +267,80 @@ void GPSDevice::reset(Rng &rng) {
     en_.init(rng); ee_.init(rng); ed_.init(rng);
 }
 
+void GPSDevice::powerCycle() {
+    baud = 9600;
+    rate_hz = 1.0;
+    out_extra = true;
+    dyn_model = 0;
+    pending_baud_ = 0;
+    txq_.clear();
+    rxbuf_.clear();
+}
+
+void GPSDevice::sendUbxAck(bool ack, uint8_t cls, uint8_t id) {
+    uint8_t f[10] = {0xB5, 0x62, 0x05, (uint8_t)(ack ? 0x01 : 0x00), 2, 0, cls, id, 0, 0};
+    uint8_t a = 0, b = 0;
+    for (int i = 2; i < 8; i++) { a += f[i]; b += a; }
+    f[8] = a; f[9] = b;
+    for (uint8_t c : f) txq_.push_back(c);
+}
+
+static uint32_t le32(const uint8_t *q) { return (uint32_t)q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24; }
+
+void GPSDevice::handleUbx(uint8_t cls, uint8_t id, const uint8_t *p, uint16_t len) {
+    ubx_frames++;
+    if (model == NMEA_ONLY || cls != 0x06) return;
+    if (id == 0x8A) {  // CFG-VALSET
+        if (model != UBLOX_M10) { sendUbxAck(false, cls, id); return; }
+        for (uint16_t i = 4; i + 4 < len;) {
+            uint32_t key = le32(p + i);
+            int size = (key >> 28) & 7;
+            int nb = size == 4 ? 4 : size == 3 ? 2 : 1;
+            if (i + 4 + nb > len) break;
+            uint32_t v = nb == 4 ? le32(p + i + 4) : nb == 2 ? (uint32_t)(p[i + 4] | p[i + 5] << 8) : p[i + 4];
+            if (key == 0x40520001) pending_baud_ = (int)v;
+            else if (key == 0x30210001 && v > 0) rate_hz = 1000.0 / v;
+            else if (key == 0x20110021) dyn_model = (int)v;
+            else if (key == 0x209100c5 || key == 0x209100c0 || key == 0x209100ca || key == 0x209100b1) out_extra = v != 0;
+            i += 4 + nb;
+        }
+        sendUbxAck(true, cls, id);
+        return;
+    }
+    if (model == UBLOX_M10) { sendUbxAck(false, cls, id); return; }  // legacy CFG removed on M10
+    if (id == 0x00 && len == 20 && p[0] == 1) { pending_baud_ = (int)le32(p + 8); sendUbxAck(true, cls, id); }
+    else if (id == 0x08 && len == 6) {
+        int meas = p[0] | p[1] << 8;
+        if (meas >= 25) { rate_hz = 1000.0 / meas; sendUbxAck(true, cls, id); } else sendUbxAck(false, cls, id);
+    } else if (id == 0x01 && len == 3 && p[0] == 0xF0) {
+        if (p[1] == 0x01 || p[1] == 0x02 || p[1] == 0x03 || p[1] == 0x05) out_extra = p[2] != 0;
+        sendUbxAck(true, cls, id);
+    } else if (id == 0x24 && len == 36) {
+        if ((p[0] | p[1] << 8) & 1) dyn_model = p[2];
+        sendUbxAck(true, cls, id);
+    } else {
+        sendUbxAck(true, cls, id);
+    }
+}
+
+void GPSDevice::uartRx(const uint8_t *data, size_t n, int fc_baud) {
+    if (fc_baud != baud) { rx_baud_mismatch += n; rxbuf_.clear(); return; }
+    rxbuf_.insert(rxbuf_.end(), data, data + n);
+    size_t i = 0;
+    while (i + 8 <= rxbuf_.size()) {
+        if (rxbuf_[i] != 0xB5 || rxbuf_[i + 1] != 0x62) { i++; continue; }
+        uint16_t len = rxbuf_[i + 4] | rxbuf_[i + 5] << 8;
+        if (len > 512) { i++; continue; }
+        if (i + 8 + len > rxbuf_.size()) break;
+        uint8_t a = 0, b = 0;
+        for (size_t k = i + 2; k < i + 6 + len; k++) { a += rxbuf_[k]; b += a; }
+        if (a == rxbuf_[i + 6 + len] && b == rxbuf_[i + 7 + len]) handleUbx(rxbuf_[i + 2], rxbuf_[i + 3], &rxbuf_[i + 6], len);
+        else ubx_bad++;
+        i += 8 + len;
+    }
+    rxbuf_.erase(rxbuf_.begin(), rxbuf_.begin() + i);
+}
+
 void GPSDevice::emit(const std::string &body) {
     uint8_t cs = 0;
     for (char c : body) cs ^= (uint8_t)c;
@@ -334,6 +408,19 @@ void GPSDevice::tick(double t, double dt, const Vec3 &pos, const Vec3 &vel, Rng 
                 snprintf(b, sizeof b, "%sGGA,%s,,,,,0,%02d,99.99,,,,,,", talker.c_str(), timebuf, vis);
                 emit(b);
             }
+            if (out_extra) {  // u-blox default extra sentences: only bytes on the wire for the FC
+                snprintf(b, sizeof b, "%sGSA,A,%d,01,03,06,09,12,14,17,19,22,24,,,1.6,%.2f,1.3,1", talker.c_str(), fix ? 3 : 1, hdop);
+                emit(b);
+                for (int k = 1; k <= 3; k++) {
+                    snprintf(b, sizeof b, "GPGSV,3,%d,%02d,%02d,45,120,38,%02d,30,200,35,%02d,60,300,41,%02d,15,050,29,1",
+                             k, sats, k * 4, k * 4 + 1, k * 4 + 2, k * 4 + 3);
+                    emit(b);
+                }
+                snprintf(b, sizeof b, "%sVTG,,T,,M,0.000,N,0.000,K,A", talker.c_str());
+                emit(b);
+                snprintf(b, sizeof b, "%sGLL,,,,,%s,V,N", talker.c_str(), timebuf);
+                emit(b);
+            }
         }
     }
     // Shift bytes out at the line rate (10 bits per byte)
@@ -349,6 +436,11 @@ void GPSDevice::tick(double t, double dt, const Vec3 &pos, const Vec3 &vel, Rng 
     if (n) {
         bytes_sent += n;
         bytes_delivered += simhal::uart_inject(pin, chunk, n, baud);
+    }
+    if (pending_baud_ && txq_.empty()) {  // ACK is out: switch the port now
+        baud = pending_baud_;
+        pending_baud_ = 0;
+        byte_credit_ = 0;
     }
 }
 

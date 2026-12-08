@@ -19,6 +19,10 @@ struct VehicleSnapshot {
     // Position
     GPSData gps;
     bool gps_valid, gps_failsafe;
+    uint8_t gps_link_state;      // GpsLinkState
+    uint32_t gps_baud;
+    float gps_rate_hz;           // measured RMC rate
+    bool gps_cfg_ok;             // u-blox acknowledged the rate config
     HomePosition home;
     float home_alt_msl;          // GPS altitude at home (for MSL outputs), 0 if unknown
     float alt_rel;               // m above home (baro)

@@ -34,3 +34,6 @@ esp_err_t uart_get_buffered_data_len(uart_port_t port, size_t *size);
 int uart_read_bytes(uart_port_t port, void *buf, uint32_t length, TickType_t ticks);
 int uart_write_bytes(uart_port_t port, const void *src, size_t size);
 esp_err_t uart_flush_input(uart_port_t port);
+esp_err_t uart_set_baudrate(uart_port_t port, uint32_t baud);
+esp_err_t uart_get_baudrate(uart_port_t port, uint32_t *baud);
+esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t ticks);
