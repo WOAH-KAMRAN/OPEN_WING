@@ -117,14 +117,6 @@ enum FlightMode {
 #define ALT_HOLD_MAX_CLIMB_MS       4.0f
 #define ALT_HOLD_MAX_DESCENT_MS     3.0f
 
-// TECS parameters (TECS is currently not wired in; nav modes use AltitudeController)
-#define TECS_TIME_CONST             5.0f
-#define TECS_THR_DAMP               0.5f
-#define TECS_PTCH_DAMP              0.3f
-#define TECS_CLIMB_MAX_MS           5.0f
-#define TECS_SINK_MAX_MS            3.0f
-#define TECS_CRUISE_SPEED_MS        NAV_CRUISE_SPEED_MS
-#define TECS_INTEG_GAIN             0.3f
 
 // BMP280 I2C address
 #define BMP280_I2C_ADDR             0x76

@@ -231,7 +231,7 @@ Fixes from a full code review. Nothing here has been flown yet: bench-test first
 - **GPIO 12 (elevator) is a strapping pin**: a servo pulling it high at boot can stop the ESP32 booting. Move it (e.g. GPIO 27) or burn the flash-voltage eFuse.
 - GPS runs at the module default (usually 1 Hz). Configure 5–10 Hz for better navigation.
 - No airspeed sensor (centripetal compensation uses GPS ground speed, so it is approximate in wind).
-- TECS and dead reckoning are still unused.
+- TECS and dead reckoning are still unused. (Removed 2026-12-09: never wired in; nav altitude is `AltitudeController`. Recover from git history if an airspeed sensor makes TECS worthwhile.)
 - GCS Wi-Fi link targets `ws://…:8080`, which the firmware doesn't serve (the simulator does: GCS connection "Simulator").
 
 ### Bench checklist before flying

@@ -14,6 +14,8 @@
 #include "sensors/gps.h"
 #include "io/ibus.h"
 #include "io/rc_switches.h"
+#include "navigation/mission_store.h"
+#include <Preferences.h>
 #include "control/altitude_controller.h"
 #include "navigation/wind_estimator.h"
 
@@ -476,6 +478,27 @@ static void test_rc_switches() {
     CHECK(r2.update(ch, &m) == RcSwitches::Event::RTL_ON, "RTL switch on at start");
 }
 
+static void test_mission_store() {
+    printf("Mission store (NVS)\n");
+    Waypoint w[MAX_WAYPOINTS], r[MAX_WAYPOINTS];
+    for (int i = 0; i < 4; i++) w[i] = {47.39 + i * 0.001, 8.54 - i * 0.002, 50.0f + i, false};
+    CHECK(mission_store::save(w, 4), "save failed");
+    int n = mission_store::load(r, MAX_WAYPOINTS);
+    CHECK(n == 4, "loaded %d", n);
+    bool same = true;
+    for (int i = 0; i < 4; i++) same &= r[i].latitude == w[i].latitude && r[i].longitude == w[i].longitude && r[i].altitude == w[i].altitude;
+    CHECK(same, "round trip changed a waypoint");
+    CHECK(mission_store::load(r, 2) == 2, "max_n not honoured");
+
+    // Corrupt one byte: nothing must be loaded.
+    host_nvs()["mission"][20] ^= 0x40;
+    CHECK(mission_store::load(r, MAX_WAYPOINTS) == 0, "corrupted mission accepted");
+
+    CHECK(mission_store::save(w, 0), "save empty failed");
+    CHECK(mission_store::load(r, MAX_WAYPOINTS) == 0, "cleared mission loaded waypoints");
+    CHECK(!mission_store::save(w, MAX_WAYPOINTS + 1), "oversized mission saved");
+}
+
 static void make_ibus(uint8_t *f, const uint16_t ch[14]) {
     f[0] = 0x20;
     f[1] = 0x40;
@@ -718,6 +741,7 @@ int main() {
     test_gps_parser();
     test_gps_link();
     test_rc_switches();
+    test_mission_store();
     test_ibus();
     test_altitude_controller();
     test_pwm_math();

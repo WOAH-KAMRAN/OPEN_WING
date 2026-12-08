@@ -27,6 +27,7 @@
 #include "navigation/auto_mode.h"
 #include "navigation/wind_estimator.h"
 #include "navigation/loiter.h"
+#include "navigation/mission_store.h"
 #include "params/params.h"
 #include "comms/command_router.h"
 #include "comms/mavlink_link.h"
@@ -123,6 +124,7 @@ std::atomic<float> g_home_alt_msl{0.0f};
 std::atomic<float> g_ahrs_speed{0.0f};
 std::atomic<float> g_ahrs_dvdt{0.0f};   // m/s^2, airspeed rate (forward acceleration)
 WindEstimator wind_est;   // medium-frequency task only (GPS block)
+std::atomic<uint32_t> g_mission_version{0};  // bumped on every mission change (save when disarmed)
 RcSwitches rc_switches;   // medium-frequency task only (applyParams runs there too)
 std::atomic<int>  g_mode{MANUAL};         // mirror of the active mode for other tasks
 std::atomic<float> g_target_alt{0.0f};
@@ -681,6 +683,7 @@ void mediumFrequencyTask(void *parameter) {
     uint32_t params_seen = params::version();
     uint32_t params_saved = params_seen;
     uint32_t params_changed_at = 0;
+    uint32_t mission_seen = g_mission_version, mission_saved = mission_seen, mission_changed_at = 0;
     bool imu_was_healthy = g_imu_healthy;
     uint32_t landed_since = 0;
 
@@ -696,6 +699,24 @@ void mediumFrequencyTask(void *parameter) {
         }
         if (pv != params_saved && !g_armed && now - params_changed_at > 1000) {
             if (params::save()) params_saved = pv;
+        }
+        // ---- Mission: persist changes once disarmed -----------------------------
+        uint32_t mv = g_mission_version;
+        if (mv != mission_seen) {
+            mission_seen = mv;
+            mission_changed_at = now;
+        }
+        if (mv != mission_saved && !g_armed && now - mission_changed_at > 1000) {
+            static Waypoint copy[MAX_WAYPOINTS];
+            int n = 0;
+            if (withLock(nav_mutex, pdMS_TO_TICKS(5), [&] {
+                    n = navigation.getNumWaypoints();
+                    for (int i = 0; i < n; i++) copy[i] = navigation.getWaypoint(i);
+                })) {
+                mission_saved = mv;  // also on failure: don't retry every cycle
+                if (mission_store::save(copy, n)) LOG_INFO("Mission saved (%d waypoints)", n);
+                else LOG_WARN("Mission save failed");
+            }
         }
 
         // ---- RC input -------------------------------------------------------
@@ -1060,6 +1081,7 @@ bool missionReplace(const Waypoint *wps, int n, const char **why) {
         *why = "busy";
         return false;
     }
+    g_mission_version++;
     if (!ok) *why = "invalid waypoint";
     return ok;
 }
@@ -1129,6 +1151,12 @@ void setup() {
 
     int restored = params::begin();
     LOG_INFO("Parameters: %d restored from flash, %d total", restored, params::count());
+    {
+        static Waypoint wps[MAX_WAYPOINTS];
+        int n = mission_store::load(wps, MAX_WAYPOINTS);
+        for (int i = 0; i < n; i++) navigation.addWaypoint(wps[i].latitude, wps[i].longitude, wps[i].altitude);
+        if (n > 0) LOG_INFO("Mission: %d waypoints restored from flash (check them before AUTO)", n);
+    }
 
     i2c_bus::begin(I2C_SDA_PIN, I2C_SCL_PIN, I2C_FREQ, I2C_TIMEOUT_MS);
 
