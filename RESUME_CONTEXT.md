@@ -419,7 +419,7 @@ FlightGear later: same stream or JSBSim <output type="FLIGHTGEAR">.
 - Sim, scenario 02 worst overshoot per corner: default 49/3/4 m, period 12 → 41/4/2, bank 40° → 41/15/10.
 - Branch pushed over SSH (the https remote has no credentials here): git push git@github.com:WOAH-KAMRAN/OPEN_WING.git
 
-## 17. Remaining Phase 0 gaps, QGC polish, web GCS on MAVLink (2026-12-08/09, committed, not pushed)
+## 17. Remaining Phase 0 gaps, QGC polish, web GCS on MAVLink (2026-12-08/09, pushed 2026-12-10)
 
 - 3dc348e GPS (finding 10): baud detection 9600/115200/38400/57600/230400, UBX config to 115200 + `GPS_RATE_HZ`
   + airborne model (M8 CFG-* and M9/M10 VALSET), retried until ACK, NMEA fallback, re-detect after 2 s silence.
@@ -432,11 +432,27 @@ FlightGear later: same stream or JSBSim <output type="FLIGHTGEAR">.
 - f329c84 Six-position accel cal (`sensors/accel_cal.*`, `INS_ACCOFFS_*`/`INS_ACCSCAL_*`, CLI `CAL ACCEL`,
   MAVLink PREFLIGHT_CALIBRATION p5=1); AVAILABLE_MODES/CURRENT_MODE; MANUAL_CONTROL joystick only with
   `RC_GCS_JOY 1` and no RC link. Scenarios 17, 18.
-- Sim `--ws` bridge carries raw MAVLink both ways (sim_main serial tap feeds UDP link and WebSocket).
-- Web GCS (`gcs/`) rewritten on MAVLink: generated `messages.js`/`param_meta.js` from the firmware's headers and
+- c2417eb Sim `--ws` bridge carries raw MAVLink both ways (sim_main serial tap feeds UDP link and WebSocket).
+- 6182c7d Web GCS (`gcs/`) rewritten on MAVLink: generated `messages.js`/`param_meta.js` from the firmware's headers and
   params.h (`npm run gen`), own codec + `Vehicle` store, pages Flight/Map & Mission/Parameters/Calibration/
   Messages & Console, `bridge/bridge.mjs` (UDP 14550 <-> ws 8765). Old protocol removed.
 - Results: host 338/0, sim 17 PASS + 1 XFAIL, `npm test` 54/0, `npm run test:sim` 20/0 direct and via bridge,
   `npm run build` OK, firmware envs build. JSBSim suites not re-run.
 - Not done (needs hardware or a person at a browser): web GCS over Web Serial on the bench, real u-blox ACK,
   accel cal on the airframe, QGC virtual joystick by hand.
+- 8491bae docs; da21813 `sim/scenarios/demo_mission_failsafe.scn` (115 s: launch, AUTO 250 m square at 25 s,
+  RC link cut at WP 2 ~48 s -> RTL, circling home ~88 s) for a LinkedIn screen recording:
+  `sim/tools/viz.sh --qgc sim/scenarios/demo_mission_failsafe.scn` (start QGC first; viz.sh does not launch it,
+  fire_test.sh does).
+
+## 18. GitHub state and publishing (2026-12-10)
+
+- Repo WOAH-KAMRAN/OPEN_WING is public. Push over SSH only (https remote has no credentials):
+  `git push git@github.com:WOAH-KAMRAN/OPEN_WING.git phase0/flight-safety-fixes`. No `gh` CLI installed.
+- Public `main` (cb4d6db) is far behind the branch; plan is a PR branch -> main opened/merged by the user on GitHub
+  (never open the PR on main ourselves without asking).
+- Open before a public "open-source" post: no LICENSE file (user has not chosen; suggested MIT or GPL-3.0).
+  Commit cb4d6db on main says "Geran-2 aircraft" (Russian name of the Shahed-136); rewording needs a force-push of
+  main = user's decision, not done. `.vscode/c_cpp_properties.json` tracked with local paths (minor). No repo topics.
+- Secrets scan of files and history: clean (only the documented default AP password in config.h).
+- LinkedIn framing agreed: present as software-in-the-loop simulation; nothing has flown on hardware yet.
