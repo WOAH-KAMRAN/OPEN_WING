@@ -1,0 +1,23 @@
+name Demo: autonomous mission, then RC link lost -> returns home
+description A short recording demo (under 2 minutes). Hand launch in FBWA, climb, AUTO flies a 250 m square at 60 m. Halfway round the transmitter link is lost: the FC declares RC failsafe, switches to RTL and flies home, then circles overhead. Light wind. Run with sim/tools/viz.sh --qgc scenarios/demo_mission_failsafe.scn
+duration 115
+seed 2
+set wind 4 270
+set turbulence light
+
+at 0    switch fbwa ; sticks 1500 1500 1000 1500
+at 6    rc_link off ; mark pre-flight check: transmitter off once
+at 7    rc_link on
+at 8    wp 250 0 60 ; wp 250 250 60 ; wp 0 250 60 ; wp 0 0 60
+at 11   arm_gesture
+at 15   throttle 1750 over 1
+at 16.5 launch 11 8
+at 17   pitch 1650
+when alt > 30 : cli AUTO ; pitch 1500 ; mark climb-out done, AUTO
+when wp >= 2 : rc_link off ; mark transmitter link lost
+
+assert log "Mode -> AUTO (CLI)"
+assert log "Mode -> RTL (RC failsafe)"
+assert eventually 40 113 circle_dist < 80 and mode == RTL
+assert always 25 end alt > 20
+assert no_crash
