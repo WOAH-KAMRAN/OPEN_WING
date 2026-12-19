@@ -86,7 +86,6 @@ openwing/
 ├── gcs/                      older web ground station (custom protocol; MAVLink migration planned)
 ├── docs/                     phase0-safety-fixes.md, gcs-mavlink-plan.md
 ├── tools/calibrate.py        sensor calibration helper
-├── RESUME_CONTEXT.md         running session log: decisions, history, open questions
 └── knowledgebase.md          this file
 ```
 
@@ -419,7 +418,7 @@ pio run -t upload                                   # flash
 | GCS joystick only without a receiver | `MANUAL_CONTROL` is used only when `RC_GCS_JOY 1` and the RC link is lost | By design: the transmitter always wins |
 | Web GCS not tried against hardware or in a real browser session yet | Tested with Node against the sim (same code paths) | Bench check: Web Serial at 115200 |
 | Rascal scenario thresholds | Tuned for the trainer | Per-aircraft thresholds or scenario variants |
-| Compass off, yaw not north-referenced | Fine for flying (nothing needs true heading yet) | Compass calibration (plan in RESUME_CONTEXT section 11) |
+| Compass off, yaw not north-referenced | Fine for flying (nothing needs true heading yet) | Compass calibration |
 
 ---
 
@@ -436,8 +435,7 @@ pio run -t upload                                   # flash
 - **Strict arming and failsafes.** Most RC-plane losses come from receiver failsafe misconfiguration,
   bad sensors or a link loss. The firmware refuses to arm rather than fly unsafe.
 - **Compass off by default.** A bad compass corrupts attitude, and nothing yet needs true heading.
-- **UART0 remapped to GPIO25/26 for the link.** This frees the serial port for a companion computer
-  (reasoning in RESUME_CONTEXT section 3).
+- **UART0 remapped to GPIO25/26 for the link.** This frees the serial port for a companion computer.
 
 ## 11. Road map (phase gates)
 
@@ -463,4 +461,4 @@ Each gate has a written test card and a log review, then a go/no-go decision. Fo
 | Write a new test flight | copy a file in `sim/scenarios/`; the language is in `sim/README.md` |
 | Add a simulated fault or sensor | `sim/src/devices.cpp`, `sim/src/simulation.cpp` (`doAction`) |
 | See what happened in a run | `sim/out/<scenario>/report.html` and `log.csv` |
-| Find past decisions | `RESUME_CONTEXT.md`, `docs/` |
+| Find past decisions | `docs/`, `git log` |

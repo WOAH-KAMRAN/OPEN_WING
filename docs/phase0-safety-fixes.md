@@ -1,7 +1,7 @@
 # Phase 0: flight-safety fixes
 
-Branch `phase0/flight-safety-fixes`. Fixes findings 1-8 of the December 2026 review
-(see `RESUME_CONTEXT.md` section 2), plus the seams the later phases build on.
+Branch `phase0/flight-safety-fixes`. Fixes findings 1-8 of the December 2026 review,
+plus the seams the later phases build on.
 
 ## What changed
 

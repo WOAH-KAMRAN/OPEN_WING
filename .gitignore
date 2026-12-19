@@ -9,3 +9,4 @@ sim/out/
 firmware/test_host/build/
 __pycache__/
 sim/third_party/
+RESUME_CONTEXT.md
