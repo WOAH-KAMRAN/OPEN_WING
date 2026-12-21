@@ -98,9 +98,21 @@ Arbitration order: failsafes > IMU failure > RC mode switch (edge-triggered) > c
 - **AUTO**: fly the waypoints (CLI `WP ADD` or MAVLink mission upload) with L1 guidance, then RTL.
 - **LOITER**: circle where LOITER was engaged.
 
-Mode switch (CH6): < 1300 MANUAL, 1300-1500 FBWA, 1500-1700 STABILIZE, > 1700 FBWA.
-RTL / AUTO / LOITER come from the CLI or MAVLink (ArduPlane mode numbers: MANUAL 0,
-STABILIZE 2, FBWA 5, AUTO 10, RTL 11, LOITER 12).
+Mode switch (`FLTMODE_CH`, default CH6): six PWM bands, like ArduPilot (`src/io/rc_switches.*`).
+
+| Band | PWM (µs) | Parameter | Default |
+|---|---|---|---|
+| 1 | <= 1230 | `FLTMODE1` | 0 MANUAL |
+| 2 | 1231-1360 | `FLTMODE2` | 5 FBWA |
+| 3 | 1361-1490 | `FLTMODE3` | 5 FBWA |
+| 4 | 1491-1620 | `FLTMODE4` | 2 STABILIZE |
+| 5 | 1621-1749 | `FLTMODE5` | 2 STABILIZE |
+| 6 | >= 1750 | `FLTMODE6` | 5 FBWA |
+
+Values are ArduPlane mode numbers (MANUAL 0, STABILIZE 2, FBWA 5, AUTO 10, RTL 11, LOITER 12).
+RTL / AUTO / LOITER can be put on a band, or come from the CLI or MAVLink. `RTL_SW_CH` (default 0 =
+none) adds a separate RTL switch, which overrides the mode switch while it is on. The mode switch is
+edge-triggered: a mode set by command stays until the switch moves to a band with a different mode.
 
 ## Arming and pre-arm checks
 
@@ -184,6 +196,6 @@ QGroundControl shows the vehicle as "Generic": no setup pages, modes shown as nu
 ## Tests
 
 ```bash
-firmware/test_host/run_tests.sh     # host unit tests (206 checks)
+firmware/test_host/run_tests.sh     # host unit tests (338 checks)
 sim/run_all.sh                      # SITL scenarios
 ```

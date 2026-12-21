@@ -1,5 +1,10 @@
 # Firmware Changelog — ArduPilot-Inspired Enhancements
 
+> **Historical record.** The sections up to "Safety & correctness fixes (2026-11-14)" describe the first
+> version and no longer match the code: the RTL CLIMB state, 50 m loiter radius, dead reckoning, TECS,
+> 400 Hz loop, old core assignment and home saved to flash are all gone. Later sections were correct when
+> written, but some items have changed since. For current behaviour see `README.md` and `../knowledgebase.md`.
+
 Overview of all changes made to the OpenWing firmware. Adds ArduPilot-inspired navigation, failsafe, and energy management systems. **RAM: 14.6%, Flash: 69.2%** after changes.
 
 ---

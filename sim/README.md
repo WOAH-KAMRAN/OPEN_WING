@@ -226,14 +226,20 @@ the real sticks match.
 | 03 | RC lost 450 m out → RTL → link restored | RC failsafe, return, loiter ≥ 30 m, switch takes back control |
 | 04 | RC lost without GPS | FBWA failsafe circle |
 | 05 | GPS lost in AUTO | GPS failsafe → FBWA, no false RC failsafe |
-| 06 | ⚠ receiver failsafe = HOLD | **known issue**: FC cannot detect the link loss |
+| 06 | Receiver failsafe = HOLD | arming refused: the pre-flight check never sees the link drop |
 | 07 | Arming & ground safety | arming refusals, motor never spins disarmed, flash/AUTO refusals |
 | 08 | IMU stops ACKing in flight | MANUAL within 100 ms |
 | 09 | LOITER in 8 m/s wind + moderate turbulence | bounded circle, altitude held |
 | 10 | Mode switch logic | edge-triggered switch, CLI modes stick |
-| 11 | ⚠ IMU data freezes | **known issue**: stale sensor data not detected |
-| 12 | Severe turbulence, gusts, thermal | no upset, AHRS error bounded |
-| 13 | ⚠ Battery runs flat | **known issue**: no battery monitoring / low-battery RTL |
+| 11 | IMU data freezes | unchanged samples count as an IMU failure → MANUAL |
+| 12 | ⚠ Severe turbulence, gusts, thermal | no upset, AHRS error bounded. **Known issue (XFAIL)**: the climb-out is sometimes too slow for the 25 m at 25 s check |
+| 13 | Battery runs low in LOITER | low → RTL, critical → land at home and disarm |
+| 14 | u-blox GPS configuration | found at 9600 baud, set to 115200 / 5 Hz, reconfigured after a power cycle |
+| 15 | NMEA-only GPS | configuration given up after two attempts, flies on 1 Hz fixes |
+| 16 | RTL and LOITER from switches | `FLTMODE4`/`FLTMODE6` bands, separate RTL switch on `RTL_SW_CH` |
+| 17 | Six-position accel calibration | offsets and scales recovered within 0.01, then level trim and flight |
+| 18 | GCS joystick, no receiver | flies with `RC_GCS_JOY 1`; joystick lost → RC failsafe, RTL |
+| demo | AUTO mission, then RC link lost | short flight for screen recordings, ends circling home |
 
 ## What the simulator found (fixed in the firmware)
 

@@ -98,7 +98,7 @@ enum FlightMode {
 #define LOITER_DIRECTION            1       // 1 = clockwise, -1 = counter-clockwise
 
 // RTL (altitudes are metres above home / arming point)
-#define RTL_ALT_MIN_M               30.0f   // final loiter altitude, never descends below this
+#define RTL_ALT_MIN_M               30.0f   // final loiter altitude; only a landing goes lower (LAND, critical battery, RTL_AUTOLAND)
 #define RTL_ALT_DEFAULT_M           50.0f   // return altitude (or current alt if higher)
 #define RTL_LOITER_TIME_MS          10000   // loiter at return alt before descending to RTL_ALT_MIN_M
 #define RTL_LOITER_RADIUS_M         LOITER_RADIUS_M

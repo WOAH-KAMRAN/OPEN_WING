@@ -68,7 +68,7 @@ openwing/
 │   │   ├── params/           runtime parameters (saved in flash, editable from QGC/CLI)
 │   │   ├── sensors/          MPU6050 (IMU), BMP280 (baro), QMC5883 (compass), GPS (NMEA), battery
 │   │   ├── ahrs/             Madgwick filter + body_frame.h (axis conversion, accel compensation)
-│   │   ├── control/          PID, FlightControl (attitude loops), AltitudeController (TECS: present, unused)
+│   │   ├── control/          PID, FlightControl (attitude loops), AltitudeController (altitude → climb rate → pitch + throttle)
 │   │   ├── navigation/       L1, AUTO, LOITER, RTL (+ landing), WindEstimator, Navigation (waypoints)
 │   │   ├── comms/            MAVLink link, text CLI, CommandRouter
 │   │   ├── io/               iBUS, PWM (servos), I2C bus recovery, web server (bench build only)
@@ -79,7 +79,7 @@ openwing/
 │   ├── hal/                  FAKE Arduino/FreeRTOS/ESP-IDF headers: how the firmware runs on Linux
 │   ├── src/                  sensors, aircraft physics, scenario engine, outputs, UDP links
 │   ├── jsbsim/               JSBSim aircraft definitions (openwing_trainer)
-│   ├── scenarios/            13 scripted test flights
+│   ├── scenarios/            18 scripted test flights + a recording demo
 │   ├── tools/                viz.sh, fire_test.sh, get_jsbsim.sh
 │   └── run_all.sh            run every scenario, print PASS/FAIL
 ├── ros2_ws/src/openwing_viz/ ROS2 package: sim → RViz2 bridge
@@ -101,7 +101,7 @@ openwing/
 | I2C SDA / SCL (IMU, baro, compass) | 21 / 22 | 400 kHz |
 | iBUS receiver | RX 16 | 115200 baud |
 | GPS | RX 32 / TX 33 | NMEA |
-| MAVLink link (telemetry radio / companion computer) | TX 25 / RX 26 | 115200 baud, shared with the text console |
+| MAVLink link (telemetry radio / companion computer) | TX 25 / RX 26 | Flight build: 921600 baud, MAVLink only. The bench build uses USB instead: 115200, text console until a GCS connects. |
 | Battery voltage / current | 34 / 35 | ADC1 |
 | Status LED | 2 | |
 

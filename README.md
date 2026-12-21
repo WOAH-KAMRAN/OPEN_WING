@@ -50,7 +50,7 @@ See the comment block at the top of `main.cpp`.
 - **MANUAL**: Direct RC passthrough to servos
 - **FBWA** (Fly By Wire A): Stabilized flight with attitude control
 - **STABILIZE**: Attitude stabilization (same as FBWA in current implementation)
-- **RTL**: Fly home at max(current alt, 50 m) along the entry→home line, circle home, then step down to 30 m and keep circling. Never descends below 30 m or cuts throttle — the pilot lands.
+- **RTL**: Fly home at max(current alt, 50 m) along the entry→home line, circle home, then step down to 30 m and keep circling. **Lands by itself** (spiral down, motor off, gentle glide) on critical battery, on request (`LAND`), or after `RTL_AUTOLAND` seconds over home (default 600; set 0 to disable the timer).
 - **AUTO**: Follow waypoints (`WP ADD`) with L1 guidance, holding the line between waypoints. Then RTL.
 - **LOITER**: Circle the point where LOITER was engaged, at the altitude it was engaged.
 
@@ -83,19 +83,15 @@ GPS position when the fix has at least 6 satellites. Disarm with throttle low + 
 
 ### PID Tuning
 
-Default PID gains are defined in `flight_control.cpp`. These should be tuned for your specific airframe:
+Default PID gains are defined in the parameter table, `firmware/src/params/params.h`, and applied at boot
+(they override the initial values in `flight_control.cpp`). These should be tuned for your specific airframe:
 
-```cpp
-// Rate PID gains
-ROLL_RATE_KP  = 0.15
-ROLL_RATE_KI  = 0.0
-ROLL_RATE_KD  = 0.005
-
-// Angle PID gains
-ROLL_ANGLE_KP = 4.5
-ROLL_ANGLE_KI = 0.0
-ROLL_ANGLE_KD = 0.0
-```
+| Loop | Parameters | P | I | D |
+|---|---|---|---|---|
+| Roll rate | `RLL_RATE_P/I/D` | 0.15 | 0 | 0.005 |
+| Pitch rate | `PTCH_RATE_P/I/D` | 0.15 | 0 | 0.005 |
+| Roll angle | `RLL_ANG_P/I/D` | 4.5 | 0 | 0 |
+| Pitch angle | `PTCH_ANG_P/I/D` | 5.0 | 0 | 0 |
 
 ### Serial CLI
 
@@ -133,13 +129,18 @@ GPIO25/26, battery sense on GPIO34/35; no servo output on a strapping pin). Boar
 - **CH3**: Throttle
 - **CH4**: Rudder
 - **CH5**: Aux
-- **CH6**: Mode selection
+- **CH6**: Mode selection (`FLTMODE_CH`)
 
 ### Mode Selection
 
-- **< 1300**: MANUAL
-- **1300–1700**: FBWA
-- **> 1700**: STABILIZE
+Six PWM bands, each set by a parameter (`FLTMODE1`–`FLTMODE6`). Defaults:
+
+- **≤ 1230**: MANUAL
+- **1231–1490**: FBWA
+- **1491–1749**: STABILIZE
+- **≥ 1750**: FBWA
+
+Any band can also be AUTO, RTL or LOITER, and `RTL_SW_CH` adds a separate RTL switch.
 
 ## Host Tests (no hardware)
 
@@ -275,7 +276,7 @@ The built-in LED (GPIO 2) provides visual feedback:
 
 1. **Modular Architecture**: Clear separation of concerns for maintainability
 2. **Deterministic Timing**: Fixed-frequency loops with `vTaskDelayUntil`
-3. **Core Assignment**: High-frequency tasks on core 0, others on core 1
+3. **Core Assignment**: High-frequency task on core 1, medium-frequency and link tasks on core 0
 4. **Quaternion-based AHRS**: Madgwick filter for robust attitude estimation
 5. **Dual-loop Control**: Inner rate loop for stability, outer angle loop for attitude
 
